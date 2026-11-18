@@ -352,10 +352,13 @@ export function stepScooterPhysics(
       const maxDownhillCap = WORLD_CONSTANTS.MAX_SCOOTER_DOWNHILL_SPEED;
       vFwd = clamp(vFwd, -3.1, maxDownhillCap);
 
-      // Lateral tire grip (high grip normally; loosened to 0.36 during Space rear-brake drift!)
+      // Lateral tire grip (high grip normally; loosened during Space / Mobile DRIFT rear-brake slide!)
       const lateralGripLambda = input.handbrake && absFwd > 3.2 ? 3.4 * wetSlip : 13.5 * wetSlip;
       vLat *= Math.exp(-lateralGripLambda * dt);
-      state.drifting = input.handbrake && absFwd > 4.2 && Math.abs(state.steerAngle) > 0.12;
+      state.drifting =
+        input.handbrake &&
+        absFwd > 3.8 &&
+        (Math.abs(input.steer) > 0.2 || Math.abs(state.steerAngle) > 0.045);
     } else {
       // In mid-air: tiny aerodynamic drag only — horizontal ballistic momentum is conserved!
       vFwd *= Math.exp(-0.14 * dt);

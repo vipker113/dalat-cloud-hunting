@@ -2,7 +2,10 @@
 <html lang="vi">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
     <title>Chạm Mây Đà Lạt — Multiplayer 3D Cloud Hunting World</title>
     <link
       rel="icon"
@@ -40,9 +43,20 @@
         min-height: 100vh;
         min-height: 100dvh;
         overflow: hidden;
+        overscroll-behavior: none;
+        -webkit-touch-callout: none;
+        -webkit-tap-highlight-color: transparent;
         background: #141e30;
         font-family: 'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif;
         color: #f8f3eb;
+      }
+      canvas {
+        touch-action: none;
+        -webkit-touch-callout: none;
+      }
+      button,
+      [role="button"] {
+        touch-action: manipulation;
       }
       .dalat-full-viewport {
         width: 100%;

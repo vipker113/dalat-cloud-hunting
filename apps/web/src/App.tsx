@@ -51,6 +51,7 @@ export function App() {
     <div style={{ width: '100vw', height: '100vh', position: 'relative', overflow: 'hidden' }}>
       <Canvas
         shadows
+        style={{ touchAction: 'none' }}
         dpr={[1, maxDpr]}
         camera={{ fov: 52, near: 0.25, far: 2600, position: [-45, 138, 42] }}
         gl={{

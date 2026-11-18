@@ -254,6 +254,7 @@ export function PlayerController({ net: propNet }: PlayerControllerProps) {
 
   const orbitStateRef = useRef({
     dragging: false,
+    activePointerId: null as number | null,
     lastX: 0,
     lastY: 0,
     distance: 4.35,
@@ -686,6 +687,7 @@ export function PlayerController({ net: propNet }: PlayerControllerProps) {
     };
 
     const dom = gl.domElement;
+    dom.style.touchAction = 'none';
     dom.setAttribute('spellcheck', 'false');
     dom.setAttribute('autocapitalize', 'off');
     dom.setAttribute('autocomplete', 'off');
@@ -707,10 +709,18 @@ export function PlayerController({ net: propNet }: PlayerControllerProps) {
       const isDressing = !st.hasEnteredWorld || st.activeModal === 'wardrobe';
       if (!isDressing) return;
       if (isInteractiveDrawerOrControl(e.target)) return;
-      // Support Left (0), Middle/Blender Pan (1), Right (2), and Touch drag!
+      if (
+        orbitStateRef.current.dragging &&
+        orbitStateRef.current.activePointerId !== null &&
+        orbitStateRef.current.activePointerId !== e.pointerId
+      ) {
+        return;
+      }
+      // Support Left (0), Middle/Blender Pan (1), Right (2), and single-finger Touch drag!
       if (e.button === 0 || e.button === 1 || e.button === 2 || e.pointerType === 'touch') {
         if (e.button === 1) e.preventDefault();
         orbitStateRef.current.dragging = true;
+        orbitStateRef.current.activePointerId = e.pointerId;
         orbitStateRef.current.lastX = e.clientX;
         orbitStateRef.current.lastY = e.clientY;
         st.localTransient.previewYawVel = 0;
@@ -725,6 +735,10 @@ export function PlayerController({ net: propNet }: PlayerControllerProps) {
       const isDressing = !st.hasEnteredWorld || st.activeModal === 'wardrobe';
       if (isDressing) return;
       if (st.activeModal !== 'none') return;
+      // Free-roam touch is handled exclusively by MobileTouchControls per-finger identifier tracking
+      // so Finger 1 (left joystick) and Finger 2 (right camera / buttons) NEVER ping-pong orbitStateRef.lastX!
+      if (e.pointerType === 'touch') return;
+
       // Release any residual focus on HUD buttons when clicking back into the 3D world
       const activeEl = document.activeElement as HTMLElement | null;
       if (
@@ -740,6 +754,7 @@ export function PlayerController({ net: propNet }: PlayerControllerProps) {
       }
       if (e.button === 0 || e.button === 1 || e.button === 2) {
         orbitStateRef.current.dragging = true;
+        orbitStateRef.current.activePointerId = e.pointerId;
         orbitStateRef.current.lastX = e.clientX;
         orbitStateRef.current.lastY = e.clientY;
       }
@@ -750,6 +765,12 @@ export function PlayerController({ net: propNet }: PlayerControllerProps) {
       const isDressing = !st.hasEnteredWorld || st.activeModal === 'wardrobe';
       if (isDressing) {
         if (!orbitStateRef.current.dragging) return;
+        if (
+          orbitStateRef.current.activePointerId !== null &&
+          e.pointerId !== orbitStateRef.current.activePointerId
+        ) {
+          return;
+        }
         const dx = THREE.MathUtils.clamp(e.clientX - orbitStateRef.current.lastX, -180, 180);
         const dy = THREE.MathUtils.clamp(e.clientY - orbitStateRef.current.lastY, -180, 180);
         orbitStateRef.current.lastX = e.clientX;
@@ -765,12 +786,21 @@ export function PlayerController({ net: propNet }: PlayerControllerProps) {
         return;
       }
       if (st.activeModal !== 'none') return;
+      if (e.pointerType === 'touch') return;
+
       if (!st.chatDrawerOpen && e.shiftKey && !keysRef.current.shift) {
         keysRef.current.shift = true;
       }
 
       const isLocked = document.pointerLockElement === dom;
       if (!orbitStateRef.current.dragging && !isLocked) return;
+      if (
+        !isLocked &&
+        orbitStateRef.current.activePointerId !== null &&
+        e.pointerId !== orbitStateRef.current.activePointerId
+      ) {
+        return;
+      }
 
       const rawDx = isLocked ? e.movementX : e.clientX - orbitStateRef.current.lastX;
       const rawDy = isLocked ? e.movementY : e.clientY - orbitStateRef.current.lastY;
@@ -802,9 +832,16 @@ export function PlayerController({ net: propNet }: PlayerControllerProps) {
       }
     };
 
-    const onPointerUp = () => {
+    const onPointerUp = (e: PointerEvent) => {
       if (!orbitStateRef.current.dragging) return;
+      if (
+        orbitStateRef.current.activePointerId !== null &&
+        e.pointerId !== orbitStateRef.current.activePointerId
+      ) {
+        return;
+      }
       orbitStateRef.current.dragging = false;
+      orbitStateRef.current.activePointerId = null;
       const st = useGameStore.getState();
       const isDressing = !st.hasEnteredWorld || st.activeModal === 'wardrobe';
       if (isDressing) {
@@ -1260,10 +1297,11 @@ export function PlayerController({ net: propNet }: PlayerControllerProps) {
         st.advanceOnboarding('move');
       }
 
-      // Smooth chase-camera follow behind rider shoulders when not actively orbiting camera with mouse
+      // Smooth chase-camera follow behind rider shoulders when not actively orbiting camera with mouse or right-thumb touch
+      const lastManualLookMs = Math.max(lastMouseLookMsRef.current, lt.lastTouchLookMs || 0);
       if (
         !oState.dragging &&
-        nowMs - lastMouseLookMsRef.current > 1100 &&
+        nowMs - lastManualLookMs > 1100 &&
         !st.photoModeActive &&
         phys.forwardSpeed > 1.5
       ) {

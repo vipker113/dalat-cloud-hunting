@@ -143,6 +143,7 @@ export interface LocalPlayerTransient {
   scooterBraking: boolean;
   scooterLandingImpact: number;
   handbrakeHeld: boolean;
+  lastTouchLookMs: number;
 }
 
 export interface PerfMetricsSnapshot {
@@ -715,6 +716,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     scooterBraking: false,
     scooterLandingImpact: 0,
     handbrakeHeld: false,
+    lastTouchLookMs: 0,
   },
   teleportTarget: null,
 
