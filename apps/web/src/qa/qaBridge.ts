@@ -19,9 +19,11 @@ import type { IMultiplayerController } from '../network/types';
 
 export interface DalatQAHook {
   inspectScene: () => Record<string, unknown>;
+  getSceneSnapshot: () => Record<string, unknown>;
   getRendererStats: () => Record<string, unknown>;
   getNetworkStats: () => Record<string, unknown>;
   getPlayerState: () => Record<string, unknown>;
+  getInteractionState: () => Record<string, unknown>;
   getUXMetrics: () => Record<string, unknown>;
   teleportPlayer: (opts: { landmarkId?: LandmarkId; position?: [number, number, number]; lookAt?: [number, number, number] }) => Record<string, unknown>;
   inspectCollision: (opts?: { sampleStep?: number }) => Record<string, unknown>;
@@ -111,6 +113,81 @@ export function installDalatQABridge() {
         ...renderStats,
         gameTime: st.atmosphere.timeLabel,
         weather: st.atmosphere.weather,
+      };
+    },
+
+    getSceneSnapshot: () => {
+      const st = useGameStore.getState();
+      const lt = st.localTransient;
+      const renderStats = readRendererMetrics();
+      const netStats = readNetworkMetrics();
+      const col = worldColliderRegistry.getCollider();
+      const landmarks = Object.values(LANDMARKS).map((lm) => {
+        const [lx, ly, lz] = lm.position;
+        const dist = Math.hypot(lt.x - lx, lt.z - lz);
+        return {
+          id: lm.id,
+          name: lm.name,
+          x: lx,
+          y: ly,
+          z: lz,
+          distanceMeters: Math.round(dist * 100) / 100,
+          discovered: Boolean(st.discoveredLandmarks[lm.id]),
+        };
+      });
+
+      return {
+        hasEnteredWorld: st.hasEnteredWorld,
+        sceneReady: st.sceneReady,
+        bvhReady: Boolean(col?.bvh),
+        ...netStats,
+        ...renderStats,
+        atmosphere: {
+          gameHour: st.atmosphere.gameHour,
+          timeLabel: st.atmosphere.timeLabel,
+          phaseTitle: st.atmosphere.phaseTitle,
+          weather: st.atmosphere.weather,
+          weatherLabel: st.atmosphere.weatherLabel,
+          temperatureC: st.atmosphere.temperatureC,
+          greenhouseGlow: st.atmosphere.greenhouseGlow,
+        },
+        landmarks,
+      };
+    },
+
+    getInteractionState: () => {
+      const st = useGameStore.getState();
+      const lt = st.localTransient;
+      const scooters = Object.values(st.scooters).map((sc) => ({
+        scooterId: sc.scooterId,
+        kind: sc.kind,
+        plateLabel: sc.plateLabel,
+        paintId: sc.paintId,
+        driverSessionId: sc.driverSessionId,
+        passengerSessionId: sc.passengerSessionId,
+        passengerPose: sc.passengerPose,
+        headlightOn: sc.headlightOn,
+        parkedX: Math.round(sc.parkedX * 100) / 100,
+        parkedY: Math.round(sc.parkedY * 100) / 100,
+        parkedZ: Math.round(sc.parkedZ * 100) / 100,
+        distanceMeters: Math.round(Math.hypot(lt.x - sc.parkedX, lt.z - sc.parkedZ) * 100) / 100,
+      }));
+
+      return {
+        hasEnteredWorld: st.hasEnteredWorld,
+        activeModal: st.activeModal,
+        photoModeActive: st.photoModeActive,
+        chatDrawerOpen: st.chatDrawerOpen,
+        seatedBenchId: st.seatedBenchId,
+        localVehicleId: st.localVehicleId,
+        localVehicleRole: st.localVehicleRole,
+        heldItem: st.heldItem,
+        activeEmote: st.activeEmote,
+        nearbyPrompt: st.nearbyPrompt ? { ...st.nearbyPrompt } : null,
+        nearbyPeer: st.nearbyPeer ? { ...st.nearbyPeer } : null,
+        incomingRideInvite: st.incomingRideInvite ? { ...st.incomingRideInvite } : null,
+        occupiedBenches: { ...st.occupiedBenches },
+        scooters,
       };
     },
 
