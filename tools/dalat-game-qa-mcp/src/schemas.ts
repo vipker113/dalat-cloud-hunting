@@ -43,12 +43,14 @@ export function createEnvelopeSchema<T extends z.ZodTypeAny>(dataSchema: T) {
 // 1. get_game_status
 // =============================================================================
 
-export const GetGameStatusInputSchema = z.object({
-  webUrl: z.string().url().optional(),
-  serverUrl: z.string().url().optional(),
-  inspectBrowser: z.boolean().default(true),
-  authToken: z.string().optional(),
-});
+export const GetGameStatusInputSchema = z
+  .object({
+    webUrl: z.string().url().optional(),
+    serverUrl: z.string().url().optional(),
+    inspectBrowser: z.boolean().default(true),
+    authToken: z.string().optional(),
+  })
+  .strict();
 export type GetGameStatusInput = z.infer<typeof GetGameStatusInputSchema>;
 
 export const GetGameStatusOutputSchema = z.object({
@@ -81,10 +83,12 @@ export type GetGameStatusOutput = z.infer<typeof GetGameStatusOutputSchema>;
 // 2. get_scene_snapshot
 // =============================================================================
 
-export const GetSceneSnapshotInputSchema = z.object({
-  webUrl: z.string().url().optional(),
-  authToken: z.string().optional(),
-});
+export const GetSceneSnapshotInputSchema = z
+  .object({
+    webUrl: z.string().url().optional(),
+    authToken: z.string().optional(),
+  })
+  .strict();
 export type GetSceneSnapshotInput = z.infer<typeof GetSceneSnapshotInputSchema>;
 
 export const GetSceneSnapshotOutputSchema = z.object({
@@ -126,10 +130,12 @@ export type GetSceneSnapshotOutput = z.infer<typeof GetSceneSnapshotOutputSchema
 // 3. get_player_state
 // =============================================================================
 
-export const GetPlayerStateInputSchema = z.object({
-  webUrl: z.string().url().optional(),
-  authToken: z.string().optional(),
-});
+export const GetPlayerStateInputSchema = z
+  .object({
+    webUrl: z.string().url().optional(),
+    authToken: z.string().optional(),
+  })
+  .strict();
 export type GetPlayerStateInput = z.infer<typeof GetPlayerStateInputSchema>;
 
 export const GetPlayerStateOutputSchema = z.object({
@@ -167,11 +173,13 @@ export type GetPlayerStateOutput = z.infer<typeof GetPlayerStateOutputSchema>;
 // 4. get_performance_metrics
 // =============================================================================
 
-export const GetPerformanceMetricsInputSchema = z.object({
-  sampleWindowMs: z.number().int().min(200).max(10_000).default(1000),
-  webUrl: z.string().url().optional(),
-  authToken: z.string().optional(),
-});
+export const GetPerformanceMetricsInputSchema = z
+  .object({
+    sampleWindowMs: z.number().int().min(200).max(10_000).default(1000),
+    webUrl: z.string().url().optional(),
+    authToken: z.string().optional(),
+  })
+  .strict();
 export type GetPerformanceMetricsInput = z.infer<typeof GetPerformanceMetricsInputSchema>;
 
 export const GetPerformanceMetricsOutputSchema = z.object({
@@ -200,11 +208,13 @@ export type GetPerformanceMetricsOutput = z.infer<typeof GetPerformanceMetricsOu
 // 5. get_asset_report
 // =============================================================================
 
-export const GetAssetReportInputSchema = z.object({
-  checkRuntimeLoadTimings: z.boolean().default(false),
-  webUrl: z.string().url().optional(),
-  authToken: z.string().optional(),
-});
+export const GetAssetReportInputSchema = z
+  .object({
+    checkRuntimeLoadTimings: z.boolean().default(false),
+    webUrl: z.string().url().optional(),
+    authToken: z.string().optional(),
+  })
+  .strict();
 export type GetAssetReportInput = z.infer<typeof GetAssetReportInputSchema>;
 
 export const AssetItemReportSchema = z.object({
@@ -237,10 +247,12 @@ export type GetAssetReportOutput = z.infer<typeof GetAssetReportOutputSchema>;
 // 6. get_interaction_state
 // =============================================================================
 
-export const GetInteractionStateInputSchema = z.object({
-  webUrl: z.string().url().optional(),
-  authToken: z.string().optional(),
-});
+export const GetInteractionStateInputSchema = z
+  .object({
+    webUrl: z.string().url().optional(),
+    authToken: z.string().optional(),
+  })
+  .strict();
 export type GetInteractionStateInput = z.infer<typeof GetInteractionStateInputSchema>;
 
 export const GetInteractionStateOutputSchema = z.object({
@@ -280,10 +292,12 @@ export type GetInteractionStateOutput = z.infer<typeof GetInteractionStateOutput
 // 7. get_multiplayer_rooms
 // =============================================================================
 
-export const GetMultiplayerRoomsInputSchema = z.object({
-  serverUrl: z.string().url().optional(),
-  authToken: z.string().optional(),
-});
+export const GetMultiplayerRoomsInputSchema = z
+  .object({
+    serverUrl: z.string().url().optional(),
+    authToken: z.string().optional(),
+  })
+  .strict();
 export type GetMultiplayerRoomsInput = z.infer<typeof GetMultiplayerRoomsInputSchema>;
 
 export const GetMultiplayerRoomsOutputSchema = z.object({
@@ -315,12 +329,14 @@ export type GetMultiplayerRoomsOutput = z.infer<typeof GetMultiplayerRoomsOutput
 // 8. get_network_metrics
 // =============================================================================
 
-export const GetNetworkMetricsInputSchema = z.object({
-  webUrl: z.string().url().optional(),
-  serverUrl: z.string().url().optional(),
-  inspectBrowser: z.boolean().default(true),
-  authToken: z.string().optional(),
-});
+export const GetNetworkMetricsInputSchema = z
+  .object({
+    webUrl: z.string().url().optional(),
+    serverUrl: z.string().url().optional(),
+    inspectBrowser: z.boolean().default(true),
+    authToken: z.string().optional(),
+  })
+  .strict();
 export type GetNetworkMetricsInput = z.infer<typeof GetNetworkMetricsInputSchema>;
 
 export const GetNetworkMetricsOutputSchema = z.object({
@@ -358,14 +374,17 @@ export const ScenarioIdSchema = z.enum([
   'scooter_summon_drive_and_dismount',
   'cozy_activities_loop',
   'mobile_two_finger_multitouch',
+  'benchmark_fixed_dawn_bridge',
 ]);
 export type ScenarioId = z.infer<typeof ScenarioIdSchema>;
 
-export const RunGameScenarioInputSchema = z.object({
-  scenario: ScenarioIdSchema,
-  webUrl: z.string().url().optional(),
-  authToken: z.string().optional(),
-});
+export const RunGameScenarioInputSchema = z
+  .object({
+    scenario: ScenarioIdSchema,
+    webUrl: z.string().url().optional(),
+    authToken: z.string().optional(),
+  })
+  .strict();
 export type RunGameScenarioInput = z.infer<typeof RunGameScenarioInputSchema>;
 
 export const RunGameScenarioOutputSchema = z.object({
@@ -390,45 +409,59 @@ export type RunGameScenarioOutput = z.infer<typeof RunGameScenarioOutputSchema>;
 // 10. capture_game_snapshot
 // =============================================================================
 
-export const CaptureGameSnapshotInputSchema = z.object({
-  label: z
-    .string()
-    .regex(/^[a-zA-Z0-9_-]{1,64}$/, 'label must be 1-64 alphanumeric, underscore, or hyphen chars')
-    .default('snapshot'),
-  viewport: z
-    .object({
-      width: z.number().int().min(320).max(2560),
-      height: z.number().int().min(480).max(1600),
-    })
-    .optional(),
-  teleportTo: z
-    .object({
-      landmarkId: z
-        .enum(['quan-mo-suong', 'cau-go-san-may', 'cay-thong-co-don', 'dai-ngam-den', 'gac-che-1927'])
-        .optional(),
-      position: z.tuple([z.number(), z.number(), z.number()]).optional(),
-      lookAt: z.tuple([z.number(), z.number(), z.number()]).optional(),
-    })
-    .optional(),
-  atmosphere: z
-    .object({
-      gameHour: z.number().min(0).max(24).nullable().optional(),
-      weather: z
-        .enum([
-          'golden_cloud_sea',
-          'morning_mist_boil',
-          'clear_highland_sun',
-          'cloudy_breeze',
-          'deep_evening_fog',
-          'light_drizzle',
-        ])
-        .nullable()
-        .optional(),
-    })
-    .optional(),
-  webUrl: z.string().url().optional(),
-  authToken: z.string().optional(),
-});
+export const CaptureGameSnapshotInputSchema = z
+  .object({
+    label: z
+      .string()
+      .regex(
+        /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/,
+        'label must be 1-64 chars, start with alphanumeric, and contain only [a-zA-Z0-9_-]'
+      )
+      .default('snapshot'),
+    viewport: z
+      .object({
+        width: z.number().int().min(320).max(2560),
+        height: z.number().int().min(480).max(1600),
+      })
+      .strict()
+      .optional(),
+    teleportTo: z
+      .object({
+        landmarkId: z
+          .enum([
+            'quan-mo-suong',
+            'cau-go-san-may',
+            'cay-thong-co-don',
+            'dai-ngam-den',
+            'gac-che-1927',
+          ])
+          .optional(),
+        position: z.tuple([z.number(), z.number(), z.number()]).optional(),
+        lookAt: z.tuple([z.number(), z.number(), z.number()]).optional(),
+      })
+      .strict()
+      .optional(),
+    atmosphere: z
+      .object({
+        gameHour: z.number().min(0).max(24).nullable().optional(),
+        weather: z
+          .enum([
+            'golden_cloud_sea',
+            'morning_mist_boil',
+            'clear_highland_sun',
+            'cloudy_breeze',
+            'deep_evening_fog',
+            'light_drizzle',
+          ])
+          .nullable()
+          .optional(),
+      })
+      .strict()
+      .optional(),
+    webUrl: z.string().url().optional(),
+    authToken: z.string().optional(),
+  })
+  .strict();
 export type CaptureGameSnapshotInput = z.infer<typeof CaptureGameSnapshotInputSchema>;
 
 export const CaptureGameSnapshotOutputSchema = z.object({
@@ -447,5 +480,13 @@ export const CaptureGameSnapshotOutputSchema = z.object({
   }),
   fpsAtCapture: z.number(),
   drawCallsAtCapture: z.number(),
+  metadata: z.object({
+    environment: z.enum(['local', 'staging', 'production']),
+    capturedAtIso: z.string(),
+    permissionTier: PermissionTierSchema,
+    targetWebUrl: z.string(),
+    imageSizeBytes: z.number(),
+    sha256: z.string(),
+  }),
 });
 export type CaptureGameSnapshotOutput = z.infer<typeof CaptureGameSnapshotOutputSchema>;

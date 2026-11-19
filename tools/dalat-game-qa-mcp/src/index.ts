@@ -147,6 +147,94 @@ function toMcpTextResponse(payload: unknown, isError = false) {
   };
 }
 
+export async function executeLegacyAliasTool(
+  aliasName:
+    | 'inspect_scene'
+    | 'teleport_player'
+    | 'inspect_collision'
+    | 'trigger_interaction'
+    | 'set_world_atmosphere'
+    | 'capture_screenshot'
+    | 'measure_fps',
+  rawArgs: Record<string, unknown>,
+  ctx: OpsRuntimeContext
+): Promise<{ isError: boolean; payload: unknown }> {
+  if (aliasName === 'inspect_scene') {
+    const res = await executeGetSceneSnapshot(rawArgs, ctx);
+    return { isError: !res.ok, payload: res.ok ? res.data : res };
+  }
+  if (aliasName === 'measure_fps') {
+    const durationMs = typeof rawArgs.durationMs === 'number' ? rawArgs.durationMs : 2000;
+    const { durationMs: _ignored, ...rest } = rawArgs;
+    const res = await executeGetPerformanceMetrics({ ...rest, sampleWindowMs: durationMs }, ctx);
+    return { isError: !res.ok, payload: res.ok ? res.data : res };
+  }
+  if (aliasName === 'capture_screenshot') {
+    const rawFilename = typeof rawArgs.filename === 'string' ? rawArgs.filename : 'qa_capture';
+    const strippedLabel = rawFilename.replace(/\.png$/i, '');
+    const { filename: _ignored, ...rest } = rawArgs;
+    const res = await executeCaptureGameSnapshot({ ...rest, label: strippedLabel }, ctx);
+    return {
+      isError: !res.ok,
+      payload: res.ok ? { savedTo: res.data?.imagePath, metadata: res.data?.metadata } : res,
+    };
+  }
+
+  const isMutating =
+    aliasName === 'teleport_player' ||
+    aliasName === 'trigger_interaction' ||
+    aliasName === 'set_world_atmosphere';
+  const targetUrl =
+    typeof rawArgs.webUrl === 'string' ? rawArgs.webUrl : ctx.defaultWebUrl;
+
+  const auth = authorizeMcpToolCall(
+    {
+      toolName: aliasName,
+      minimumTier: isMutating ? 'test_execution' : 'read_only',
+      isMutating,
+      targetUrls: [targetUrl],
+      providedAuthToken:
+        typeof rawArgs.authToken === 'string' ? rawArgs.authToken : undefined,
+      rawInput: rawArgs,
+    },
+    ctx.env
+  );
+  if (!auth.allowed) {
+    return { isError: true, payload: auth.error };
+  }
+
+  const { page: p } = await ctx.getPage(targetUrl);
+  if (aliasName === 'teleport_player') {
+    const data = await p.evaluate(
+      (opts) => (window as any).__DALAT_QA__.teleportPlayer(opts),
+      rawArgs
+    );
+    return { isError: false, payload: data };
+  }
+  if (aliasName === 'inspect_collision') {
+    const data = await p.evaluate(
+      (opts) => (window as any).__DALAT_QA__.inspectCollision(opts),
+      rawArgs
+    );
+    return { isError: false, payload: data };
+  }
+  if (aliasName === 'trigger_interaction') {
+    const data = await p.evaluate(
+      ({ a, pl }) => (window as any).__DALAT_QA__.triggerInteraction(a, pl),
+      { a: String(rawArgs.action ?? ''), pl: (rawArgs.payload as Record<string, unknown>) || {} }
+    );
+    return { isError: false, payload: data };
+  }
+  const data = await p.evaluate(
+    ({ gh, w }) => (window as any).__DALAT_QA__.setWorldAtmosphere(gh, w),
+    {
+      gh: typeof rawArgs.gameHour === 'number' ? rawArgs.gameHour : null,
+      w: typeof rawArgs.weather === 'string' ? rawArgs.weather : null,
+    }
+  );
+  return { isError: false, payload: data };
+}
+
 export function createDalatGameOpsMcpServer(
   ctx: OpsRuntimeContext = createDefaultOpsContext()
 ): McpServer {
@@ -267,9 +355,9 @@ export function createDalatGameOpsMcpServer(
     'inspect_scene',
     '[Legacy Alias] Inspect WebGL draw calls, triangles, VRAM estimate, and room sync stats',
     {},
-    async () => {
-      const res = await executeGetSceneSnapshot({}, ctx);
-      return toMcpTextResponse(res.ok ? res.data : res, !res.ok);
+    async (args) => {
+      const res = await executeLegacyAliasTool('inspect_scene', args, ctx);
+      return toMcpTextResponse(res.payload, res.isError);
     }
   );
 
@@ -290,19 +378,8 @@ export function createDalatGameOpsMcpServer(
       lookAt: z.tuple([z.number(), z.number(), z.number()]).optional(),
     },
     async (args) => {
-      const auth = authorizeMcpToolCall(
-        {
-          toolName: 'teleport_player',
-          minimumTier: 'test_execution',
-          isMutating: true,
-          targetUrls: [ctx.defaultWebUrl],
-        },
-        ctx.env
-      );
-      if (!auth.allowed) return toMcpTextResponse(auth.error, true);
-      const { page: p } = await ctx.getPage();
-      const data = await p.evaluate((opts) => (window as any).__DALAT_QA__.teleportPlayer(opts), args);
-      return toMcpTextResponse(data);
+      const res = await executeLegacyAliasTool('teleport_player', args, ctx);
+      return toMcpTextResponse(res.payload, res.isError);
     }
   );
 
@@ -311,19 +388,8 @@ export function createDalatGameOpsMcpServer(
     '[Legacy Alias] Scan three-mesh-bvh world collider across landmarks, wooden bridges, and trails for holes or steepness',
     { sampleStep: z.number().optional() },
     async (args) => {
-      const auth = authorizeMcpToolCall(
-        {
-          toolName: 'inspect_collision',
-          minimumTier: 'read_only',
-          isMutating: false,
-          targetUrls: [ctx.defaultWebUrl],
-        },
-        ctx.env
-      );
-      if (!auth.allowed) return toMcpTextResponse(auth.error, true);
-      const { page: p } = await ctx.getPage();
-      const data = await p.evaluate((opts) => (window as any).__DALAT_QA__.inspectCollision(opts), args);
-      return toMcpTextResponse(data);
+      const res = await executeLegacyAliasTool('inspect_collision', args, ctx);
+      return toMcpTextResponse(res.payload, res.isError);
     }
   );
 
@@ -334,23 +400,9 @@ export function createDalatGameOpsMcpServer(
       action: z.string(),
       payload: z.record(z.unknown()).optional(),
     },
-    async ({ action, payload }) => {
-      const auth = authorizeMcpToolCall(
-        {
-          toolName: 'trigger_interaction',
-          minimumTier: 'test_execution',
-          isMutating: true,
-          targetUrls: [ctx.defaultWebUrl],
-        },
-        ctx.env
-      );
-      if (!auth.allowed) return toMcpTextResponse(auth.error, true);
-      const { page: p } = await ctx.getPage();
-      const data = await p.evaluate(
-        ({ a, pl }) => (window as any).__DALAT_QA__.triggerInteraction(a, pl),
-        { a: action, pl: payload }
-      );
-      return toMcpTextResponse(data);
+    async (args) => {
+      const res = await executeLegacyAliasTool('trigger_interaction', args, ctx);
+      return toMcpTextResponse(res.payload, res.isError);
     }
   );
 
@@ -370,23 +422,9 @@ export function createDalatGameOpsMcpServer(
         ])
         .nullable(),
     },
-    async ({ gameHour, weather }) => {
-      const auth = authorizeMcpToolCall(
-        {
-          toolName: 'set_world_atmosphere',
-          minimumTier: 'test_execution',
-          isMutating: true,
-          targetUrls: [ctx.defaultWebUrl],
-        },
-        ctx.env
-      );
-      if (!auth.allowed) return toMcpTextResponse(auth.error, true);
-      const { page: p } = await ctx.getPage();
-      const data = await p.evaluate(
-        ({ gh, w }) => (window as any).__DALAT_QA__.setWorldAtmosphere(gh, w),
-        { gh: gameHour, w: weather }
-      );
-      return toMcpTextResponse(data);
+    async (args) => {
+      const res = await executeLegacyAliasTool('set_world_atmosphere', args, ctx);
+      return toMcpTextResponse(res.payload, res.isError);
     }
   );
 
@@ -394,13 +432,9 @@ export function createDalatGameOpsMcpServer(
     'capture_screenshot',
     '[Legacy Alias] Capture a high-resolution PNG screenshot of the live 3D viewport',
     { filename: z.string().default('qa_capture.png') },
-    async ({ filename }) => {
-      mkdirSync(ctx.screenshotDir, { recursive: true });
-      const { page: p } = await ctx.getPage();
-      const outPath = path.join(ctx.screenshotDir, filename.replace(/[^a-zA-Z0-9_.-]/g, '_'));
-      await p.waitForTimeout(350);
-      await p.screenshot({ path: outPath });
-      return toMcpTextResponse({ savedTo: outPath });
+    async (args) => {
+      const res = await executeLegacyAliasTool('capture_screenshot', args, ctx);
+      return toMcpTextResponse(res.payload, res.isError);
     }
   );
 
@@ -408,9 +442,9 @@ export function createDalatGameOpsMcpServer(
     'measure_fps',
     '[Legacy Alias] Measure live WebGL FPS (avg, P95, min), frameTimeMs, drawCalls, triangles, and VRAM estimate',
     { durationMs: z.number().default(2000) },
-    async ({ durationMs }) => {
-      const res = await executeGetPerformanceMetrics({ sampleWindowMs: durationMs }, ctx);
-      return toMcpTextResponse(res.ok ? res.data : res, !res.ok);
+    async (args) => {
+      const res = await executeLegacyAliasTool('measure_fps', args, ctx);
+      return toMcpTextResponse(res.payload, res.isError);
     }
   );
 

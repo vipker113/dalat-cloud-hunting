@@ -1,9 +1,16 @@
 import fs from 'node:fs';
-import path from 'node:path';
 import type { Page } from 'playwright-core';
 import { z } from 'zod';
 import { scanModelsDirectory } from './glbInspector';
-import { authorizeMcpToolCall, resolveConfiguredPermissionTier } from './permissions';
+import {
+  authorizeMcpToolCall,
+  detectPrivilegeEscalationInput,
+  resolveConfiguredPermissionTier,
+} from './permissions';
+import {
+  prepareSafeSnapshotPaths,
+  validateAndWriteSnapshotFiles,
+} from './snapshotStorage';
 import {
   CaptureGameSnapshotInputSchema,
   CaptureGameSnapshotOutput,
@@ -136,6 +143,27 @@ async function fetchJsonWithTimeout<T>(
   }
 }
 
+function checkInputPrivilegeEscalation<T>(
+  toolName: string,
+  rawInput: unknown,
+  tier: PermissionTier,
+  dataSchema: z.ZodType<T>
+): ToolResultEnvelope<T> | null {
+  const forbiddenKey = detectPrivilegeEscalationInput(rawInput);
+  if (forbiddenKey) {
+    return buildErrorEnvelope(
+      toolName,
+      tier,
+      {
+        code: 'PERMISSION_DENIED',
+        message: `Tool '${toolName}' denied: privilege escalation or path override field '${forbiddenKey}' in tool input is prohibited.`,
+      },
+      dataSchema
+    );
+  }
+  return null;
+}
+
 // =============================================================================
 // 1. get_game_status
 // =============================================================================
@@ -146,6 +174,9 @@ export async function executeGetGameStatus(
 ): Promise<ToolResultEnvelope<GetGameStatusOutput>> {
   const toolName = 'get_game_status';
   const tier = resolveConfiguredPermissionTier(ctx.env);
+  const escErr = checkInputPrivilegeEscalation(toolName, rawInput, tier, GetGameStatusOutputSchema);
+  if (escErr) return escErr;
+
   const parsedInput = GetGameStatusInputSchema.safeParse(rawInput ?? {});
   if (!parsedInput.success) {
     return buildErrorEnvelope(
@@ -318,6 +349,14 @@ export async function executeGetSceneSnapshot(
 ): Promise<ToolResultEnvelope<GetSceneSnapshotOutput>> {
   const toolName = 'get_scene_snapshot';
   const tier = resolveConfiguredPermissionTier(ctx.env);
+  const escErr = checkInputPrivilegeEscalation(
+    toolName,
+    rawInput,
+    tier,
+    GetSceneSnapshotOutputSchema
+  );
+  if (escErr) return escErr;
+
   const parsedInput = GetSceneSnapshotInputSchema.safeParse(rawInput ?? {});
   if (!parsedInput.success) {
     return buildErrorEnvelope(
@@ -391,6 +430,9 @@ export async function executeGetPlayerState(
 ): Promise<ToolResultEnvelope<GetPlayerStateOutput>> {
   const toolName = 'get_player_state';
   const tier = resolveConfiguredPermissionTier(ctx.env);
+  const escErr = checkInputPrivilegeEscalation(toolName, rawInput, tier, GetPlayerStateOutputSchema);
+  if (escErr) return escErr;
+
   const parsedInput = GetPlayerStateInputSchema.safeParse(rawInput ?? {});
   if (!parsedInput.success) {
     return buildErrorEnvelope(
@@ -495,6 +537,14 @@ export async function executeGetPerformanceMetrics(
 ): Promise<ToolResultEnvelope<GetPerformanceMetricsOutput>> {
   const toolName = 'get_performance_metrics';
   const tier = resolveConfiguredPermissionTier(ctx.env);
+  const escErr = checkInputPrivilegeEscalation(
+    toolName,
+    rawInput,
+    tier,
+    GetPerformanceMetricsOutputSchema
+  );
+  if (escErr) return escErr;
+
   const parsedInput = GetPerformanceMetricsInputSchema.safeParse(rawInput ?? {});
   if (!parsedInput.success) {
     return buildErrorEnvelope(
@@ -623,6 +673,9 @@ export async function executeGetAssetReport(
 ): Promise<ToolResultEnvelope<GetAssetReportOutput>> {
   const toolName = 'get_asset_report';
   const tier = resolveConfiguredPermissionTier(ctx.env);
+  const escErr = checkInputPrivilegeEscalation(toolName, rawInput, tier, GetAssetReportOutputSchema);
+  if (escErr) return escErr;
+
   const parsedInput = GetAssetReportInputSchema.safeParse(rawInput ?? {});
   if (!parsedInput.success) {
     return buildErrorEnvelope(
@@ -741,6 +794,14 @@ export async function executeGetInteractionState(
 ): Promise<ToolResultEnvelope<GetInteractionStateOutput>> {
   const toolName = 'get_interaction_state';
   const tier = resolveConfiguredPermissionTier(ctx.env);
+  const escErr = checkInputPrivilegeEscalation(
+    toolName,
+    rawInput,
+    tier,
+    GetInteractionStateOutputSchema
+  );
+  if (escErr) return escErr;
+
   const parsedInput = GetInteractionStateInputSchema.safeParse(rawInput ?? {});
   if (!parsedInput.success) {
     return buildErrorEnvelope(
@@ -821,6 +882,14 @@ export async function executeGetMultiplayerRooms(
 ): Promise<ToolResultEnvelope<GetMultiplayerRoomsOutput>> {
   const toolName = 'get_multiplayer_rooms';
   const tier = resolveConfiguredPermissionTier(ctx.env);
+  const escErr = checkInputPrivilegeEscalation(
+    toolName,
+    rawInput,
+    tier,
+    GetMultiplayerRoomsOutputSchema
+  );
+  if (escErr) return escErr;
+
   const parsedInput = GetMultiplayerRoomsInputSchema.safeParse(rawInput ?? {});
   if (!parsedInput.success) {
     return buildErrorEnvelope(
@@ -943,6 +1012,14 @@ export async function executeGetNetworkMetrics(
 ): Promise<ToolResultEnvelope<GetNetworkMetricsOutput>> {
   const toolName = 'get_network_metrics';
   const tier = resolveConfiguredPermissionTier(ctx.env);
+  const escErr = checkInputPrivilegeEscalation(
+    toolName,
+    rawInput,
+    tier,
+    GetNetworkMetricsOutputSchema
+  );
+  if (escErr) return escErr;
+
   const parsedInput = GetNetworkMetricsInputSchema.safeParse(rawInput ?? {});
   if (!parsedInput.success) {
     return buildErrorEnvelope(
@@ -1050,6 +1127,14 @@ export async function executeRunGameScenario(
 ): Promise<ToolResultEnvelope<RunGameScenarioOutput>> {
   const toolName = 'run_game_scenario';
   const tier = resolveConfiguredPermissionTier(ctx.env);
+  const escErr = checkInputPrivilegeEscalation(
+    toolName,
+    rawInput,
+    tier,
+    RunGameScenarioOutputSchema
+  );
+  if (escErr) return escErr;
+
   const parsedInput = RunGameScenarioInputSchema.safeParse(rawInput ?? {});
   if (!parsedInput.success) {
     return buildErrorEnvelope(
@@ -1068,6 +1153,7 @@ export async function executeRunGameScenario(
       isMutating: true,
       targetUrls: [webUrl],
       providedAuthToken: parsedInput.data.authToken,
+      rawInput,
     },
     ctx.env
   );
@@ -1252,6 +1338,53 @@ export async function executeRunGameScenario(
         'moved > 0.8m && yawDelta > 0.1 rad',
         `moved=${touchResult.moved.toFixed(2)}m, yawDelta=${touchResult.yawDelta.toFixed(3)} rad`
       );
+    } else if (scenario === 'benchmark_fixed_dawn_bridge') {
+      // Standardized Repeatable Benchmark: Fixed 1280x720, fixed 'medium' tier, fixed landmark & atmosphere, 500ms warm-up
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await page.evaluate(() => {
+        const qa = (window as any).__DALAT_QA__;
+        qa.triggerInteraction('dismount_scooter');
+        qa.triggerInteraction('stand_up');
+        qa.triggerInteraction('set_quality', { tier: 'medium' });
+        qa.teleportPlayer({ landmarkId: 'cau-go-san-may' });
+        qa.setWorldAtmosphere(5.75, 'golden_cloud_sea');
+      });
+      // Mandatory 500ms warm-up window for shader & BVH stabilization
+      await page.waitForTimeout(500);
+
+      const benchResult = await page.evaluate(async () => {
+        const qa = (window as any).__DALAT_QA__;
+        const pass1 = await qa.measureFps(700);
+        const pass2 = await qa.measureFps(700);
+        return { pass1, pass2 };
+      });
+
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.evaluate(() => {
+        (window as any).__DALAT_QA__.triggerInteraction('set_quality', { tier: 'high' });
+      });
+
+      const p1 = benchResult.pass1;
+      const p2 = benchResult.pass2;
+      const geomRepeatable =
+        Number(p1.geometries) > 0 && Number(p1.geometries) === Number(p2.geometries);
+      const drawCallsDiff = Math.abs(Number(p1.drawCalls) - Number(p2.drawCalls));
+
+      recordAssertion(
+        'Benchmark Fixed State & Warm-Up Sample Collection',
+        Number(p1.samples) >= 8 &&
+          Number(p2.samples) >= 8 &&
+          Number(p1.fpsAvg) > 10 &&
+          Number(p2.fpsAvg) > 10,
+        'samples >= 8 & fpsAvg > 10 on both passes',
+        `pass1(samples=${p1.samples}, fpsAvg=${p1.fpsAvg}, p95Ms=${p1.frameTimeMsP95}), pass2(samples=${p2.samples}, fpsAvg=${p2.fpsAvg}, p95Ms=${p2.frameTimeMsP95})`
+      );
+      recordAssertion(
+        'Benchmark Scene Geometry & Draw-Call Repeatability',
+        geomRepeatable && drawCallsDiff <= 5,
+        'geometries identical & drawCalls diff <= 5 across consecutive passes',
+        `geometries=${p1.geometries}/${p2.geometries}, drawCalls=${p1.drawCalls}/${p2.drawCalls}`
+      );
     }
 
     const newConsoleErrors = diagnostics.consoleErrors.slice(errBaselineConsole);
@@ -1296,6 +1429,34 @@ export async function executeCaptureGameSnapshot(
 ): Promise<ToolResultEnvelope<CaptureGameSnapshotOutput>> {
   const toolName = 'capture_game_snapshot';
   const tier = resolveConfiguredPermissionTier(ctx.env);
+  const escErr = checkInputPrivilegeEscalation(
+    toolName,
+    rawInput,
+    tier,
+    CaptureGameSnapshotOutputSchema
+  );
+  if (escErr) return escErr;
+
+  // Validate raw label early against path traversal before schema default
+  if (
+    rawInput &&
+    typeof rawInput === 'object' &&
+    'label' in (rawInput as Record<string, unknown>)
+  ) {
+    const pathPrepEarly = prepareSafeSnapshotPaths(
+      ctx.screenshotDir,
+      (rawInput as Record<string, unknown>).label
+    );
+    if (!pathPrepEarly.ok) {
+      return buildErrorEnvelope(
+        toolName,
+        tier,
+        pathPrepEarly.error!,
+        CaptureGameSnapshotOutputSchema
+      );
+    }
+  }
+
   const parsedInput = CaptureGameSnapshotInputSchema.safeParse(rawInput ?? {});
   if (!parsedInput.success) {
     return buildErrorEnvelope(
@@ -1317,6 +1478,7 @@ export async function executeCaptureGameSnapshot(
       isMutating: requestsStateMutation,
       targetUrls: [webUrl],
       providedAuthToken: input.authToken,
+      rawInput,
     },
     ctx.env
   );
@@ -1329,8 +1491,19 @@ export async function executeCaptureGameSnapshot(
     );
   }
 
+  const pathPrep = prepareSafeSnapshotPaths(ctx.screenshotDir, input.label, {
+    allowCollisionSuffix: true,
+  });
+  if (!pathPrep.ok || !pathPrep.pngPath || !pathPrep.jsonPath || !pathPrep.finalLabel) {
+    return buildErrorEnvelope(
+      toolName,
+      auth.effectiveTier,
+      pathPrep.error || { code: 'INVALID_INPUT', message: 'Failed to prepare safe snapshot paths.' },
+      CaptureGameSnapshotOutputSchema
+    );
+  }
+
   try {
-    fs.mkdirSync(ctx.screenshotDir, { recursive: true });
     const { page } = await ctx.getPage(webUrl);
 
     if (input.viewport) {
@@ -1352,11 +1525,7 @@ export async function executeCaptureGameSnapshot(
 
     await page.waitForTimeout(300);
 
-    const safeLabel = input.label.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const imagePath = path.join(ctx.screenshotDir, `${safeLabel}.png`);
-    const sidecarJsonPath = path.join(ctx.screenshotDir, `${safeLabel}.json`);
-
-    await page.screenshot({ path: imagePath });
+    const pngBuffer = await page.screenshot({ type: 'png' });
 
     const sidecarData = await page.evaluate(() => {
       const qa = (window as any).__DALAT_QA__;
@@ -1373,12 +1542,29 @@ export async function executeCaptureGameSnapshot(
       };
     });
 
-    fs.writeFileSync(sidecarJsonPath, JSON.stringify(sidecarData, null, 2), 'utf8');
+    const writeRes = validateAndWriteSnapshotFiles({
+      pngBuffer: new Uint8Array(pngBuffer),
+      sidecarObject: sidecarData,
+      pngPath: pathPrep.pngPath,
+      jsonPath: pathPrep.jsonPath,
+      environment: auth.targetEnvironment,
+      permissionTier: auth.effectiveTier,
+      targetWebUrl: webUrl,
+    });
+
+    if (!writeRes.ok || !writeRes.metadata) {
+      return buildErrorEnvelope(
+        toolName,
+        auth.effectiveTier,
+        writeRes.error!,
+        CaptureGameSnapshotOutputSchema
+      );
+    }
 
     const output: CaptureGameSnapshotOutput = {
-      label: safeLabel,
-      imagePath,
-      sidecarJsonPath,
+      label: pathPrep.finalLabel,
+      imagePath: pathPrep.pngPath,
+      sidecarJsonPath: pathPrep.jsonPath,
       viewport: sidecarData.viewport,
       mutatedStateBeforeCapture: requestsStateMutation,
       playerPosition: {
@@ -1388,6 +1574,7 @@ export async function executeCaptureGameSnapshot(
       },
       fpsAtCapture: Number(sidecarData.scene.fps ?? 0),
       drawCallsAtCapture: Number(sidecarData.scene.drawCalls ?? 0),
+      metadata: writeRes.metadata,
     };
 
     return buildSuccessEnvelope(
