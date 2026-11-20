@@ -12,6 +12,7 @@ import { normalizeRoomCode, ROOM_CODE_REGEX, WORLD_CONSTANTS } from '@dalat/prot
 import { activeCloudRooms, CloudHuntingRoom } from './CloudHuntingRoom';
 import { worldPersistence } from './persistence';
 import type { CloudRoomMetadata } from './schema';
+import { handleTelemetryIngestRequest } from './telemetry';
 
 const PORT = Number(process.env.PORT || 2567);
 const ROOM_TYPE = 'cloud_hunting';
@@ -28,6 +29,9 @@ export interface RoomChannelSummary {
   hardCap: number;
 }
 
+matchMaker.controller.DEFAULT_CORS_HEADERS['Access-Control-Allow-Headers'] =
+  'Origin, X-Requested-With, Content-Type, Accept, Authorization, X-Dalat-Telemetry-Key';
+
 function buildCorsHeaders(req?: Request): Record<string, string> {
   const origin = req?.headers.get('origin');
   return {
@@ -35,7 +39,7 @@ function buildCorsHeaders(req?: Request): Record<string, string> {
     'Access-Control-Allow-Origin': origin || '*',
     ...(origin ? { 'Access-Control-Allow-Credentials': 'true', Vary: 'Origin' } : {}),
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Dalat-Telemetry-Key',
   };
 }
 
@@ -355,6 +359,13 @@ const leaveTabEndpoint = createEndpoint('/api/leave-tab', { method: 'POST' }, as
   return jsonResponse({ ok: true, evicted: anyMatched && anyAuthorized }, 200, ctx.request);
 });
 
+const telemetryEndpoint = createEndpoint('/api/telemetry', { method: 'POST' }, async (ctx) => {
+  if (!ctx.request) {
+    return jsonResponse({ ok: false, error: 'INVALID_TELEMETRY_PAYLOAD' }, 400);
+  }
+  return handleTelemetryIngestRequest(ctx.request, { buildCorsHeaders });
+});
+
 const transport = new BunWebSockets({
   maxPayloadLength: 2 * 1024 * 1024, // 2 MB for Polaroid canvas data URLs
 });
@@ -425,6 +436,9 @@ transport.bindRouter = (router: any) => {
       if (method === 'OPTIONS' && isBackendApiRoute(pathname)) {
         return { corsPreflight: true };
       }
+      if (method === 'POST' && pathname === '/api/telemetry') {
+        return { telemetryIngest: true };
+      }
       if (isBackendApiRoute(pathname)) {
         return router.findRoute(method, pathname);
       }
@@ -440,6 +454,11 @@ transport.bindRouter = (router: any) => {
       const url = new URL(req.url);
       if (req.method === 'OPTIONS' && isBackendApiRoute(url.pathname)) {
         return new Response(null, { status: 204, headers: buildCorsHeaders(req) });
+      }
+      // Intercept POST /api/telemetry before better-call pre-buffers req.body so the 8 KB limit
+      // is enforced directly on the raw incoming ReadableStream chunk-by-chunk.
+      if (req.method === 'POST' && url.pathname === '/api/telemetry') {
+        return handleTelemetryIngestRequest(req, { buildCorsHeaders });
       }
       if (isBackendApiRoute(url.pathname)) {
         return router.handler(req);
@@ -468,6 +487,7 @@ gameServer.router = createRouter(
     resolveRoomEndpoint,
     joinChannelEndpoint,
     leaveTabEndpoint,
+    telemetryEndpoint,
   },
   { openapi: { disabled: true } }
 );
