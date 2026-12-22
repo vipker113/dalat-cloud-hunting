@@ -10,6 +10,7 @@ import { PeerCrowdRenderer } from './PeerCrowdRenderer';
 import { PhotoCaptureBridge } from './PhotoCaptureBridge';
 import { PlayerController } from './PlayerController';
 import { SuperCub50FleetRenderer } from './SuperCub50Vehicle';
+import { WheelSpray } from './WheelSpray';
 import { NetControllerContext, setNetController } from './netBridge';
 
 export interface GameplayRootProps {
@@ -197,6 +198,7 @@ export function GameplayRoot({ net }: GameplayRootProps) {
     <NetControllerContext.Provider value={net ?? null}>
       <PlayerController net={net} />
       <SuperCub50FleetRenderer />
+      <WheelSpray />
       <LocalPlayerRig />
       <PeerCrowdRenderer />
       <InteractableBeacons3D net={net} />

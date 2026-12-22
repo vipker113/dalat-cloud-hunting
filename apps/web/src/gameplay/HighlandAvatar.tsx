@@ -274,19 +274,90 @@ export async function preloadAllHikers(): Promise<void> {
 const TINTED_MAT_CACHE = new Map<string, THREE.MeshStandardMaterial>();
 const TEXTURED_TINT_CACHE = new Map<string, THREE.MeshStandardMaterial>();
 
-function attachWoolClothRimSheen(mat: THREE.MeshStandardMaterial, rimStrength = 0.24): void {
+/** Passes the position on the unposed body to the fragment shader, so patterns stick to cloth and hair */
+function addBodyPosition(shader: THREE.WebGLProgramParametersWithUniforms): void {
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', '#include <common>\nvarying vec3 vBody;')
+    .replace('#include <begin_vertex>', '#include <begin_vertex>\nvBody = position;');
+}
+
+/** Woven cloth: visible threads up close and soft fuzz that catches light around the outline */
+function attachWoolCloth(mat: THREE.MeshStandardMaterial, rimStrength = 0.24): void {
   mat.onBeforeCompile = (shader) => {
-    shader.fragmentShader = shader.fragmentShader.replace(
-      '#include <opaque_fragment>',
-      /* glsl */ `
-      float clothFresnel = pow(1.0 - saturate(dot(geometryNormal, geometryViewDir)), 3.1);
-      vec3 dawnRimTint = mix(diffuseColor.rgb * 1.35, vec3(1.0, 0.80, 0.54), 0.52);
-      outgoingLight += dawnRimTint * clothFresnel * ${rimStrength.toFixed(3)};
-      #include <opaque_fragment>
-      `
-    );
+    addBodyPosition(shader);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vBody;')
+      .replace(
+        '#include <color_fragment>',
+        /* glsl */ `
+        #include <color_fragment>
+        {
+          vec2 thread = vec2(vBody.x + vBody.z, vBody.y) * 520.0;
+          // Threads finer than a pixel would flicker
+          float visible = 1.0 - smoothstep(0.7, 2.2, max(fwidth(thread.x), fwidth(thread.y)));
+          float over = sin(thread.x) * sin(thread.y);
+          float twill = sin((thread.x + thread.y) * 0.5);
+          diffuseColor.rgb *= 1.0 + (over * 0.1 + twill * 0.07) * visible;
+        }
+        `
+      )
+      .replace(
+        '#include <opaque_fragment>',
+        /* glsl */ `
+        float fuzz = pow(1.0 - saturate(dot(geometryNormal, geometryViewDir)), 2.7);
+        vec3 receivedLight = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse;
+        outgoingLight += (receivedLight * 1.1 + dot(receivedLight, vec3(0.33)) * vec3(1.0, 0.86, 0.68)) * fuzz * ${(rimStrength * 4).toFixed(3)};
+        #include <opaque_fragment>
+        `
+      );
   };
-  mat.customProgramCacheKey = () => `dalat-wool-rim-${rimStrength.toFixed(2)}`;
+  mat.customProgramCacheKey = () => `dalat-wool-v2-${rimStrength.toFixed(2)}`;
+}
+
+/** Hair: fine strands and the two soft bands of light that run around a head of straight hair */
+function attachHairShine(mat: THREE.MeshStandardMaterial): void {
+  mat.onBeforeCompile = (shader) => {
+    addBodyPosition(shader);
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        /* glsl */ `
+        #include <common>
+        varying vec3 vBody;
+        float strandNoise(float x) {
+          float i = floor(x);
+          float f = fract(x);
+          return mix(fract(sin(i * 127.1) * 43758.5), fract(sin((i + 1.0) * 127.1) * 43758.5), f * f * (3.0 - 2.0 * f));
+        }
+        `
+      )
+      .replace(
+        '#include <opaque_fragment>',
+        /* glsl */ `
+        {
+          // Strands fall from the crown, so their direction is "down", laid onto the surface
+          float around = atan(vBody.x, vBody.z + 0.02) * 46.0;
+          float visible = 1.0 - smoothstep(0.5, 1.6, fwidth(around));
+          float strand = mix(0.5, strandNoise(around) * 0.65 + strandNoise(around * 2.7) * 0.35, visible);
+          outgoingLight *= 0.8 + 0.4 * strand;
+          vec3 down = (viewMatrix * vec4(0.0, -1.0, 0.0, 0.0)).xyz;
+          vec3 along = normalize(down - geometryNormal * dot(down, geometryNormal) + 1e-4);
+          #if NUM_SUN_LIGHTS > 0
+            // directLight still holds the sun, already dimmed by shadows
+            vec3 halfway = normalize(directLight.direction + geometryViewDir);
+            float sine = sqrt(max(0.0, 1.0 - pow(dot(along + geometryNormal * (0.06 + 0.12 * (strand - 0.5)), halfway), 2.0)));
+            float lit = saturate(dot(geometryNormal, directLight.direction) * 0.8 + 0.2);
+            vec3 tint = diffuseColor.rgb * 1.6 + 0.035;
+            outgoingLight += directLight.color * lit * (pow(sine, 90.0) * 0.055 + pow(sine, 22.0) * 0.12 * tint);
+          #endif
+          float skyBand = pow(sqrt(max(0.0, 1.0 - pow(dot(along, normalize(geometryViewDir - down)), 2.0))), 14.0);
+          outgoingLight += reflectedLight.indirectDiffuse * skyBand * (0.6 + 0.8 * strand) + skyBand * 0.012 * dot(reflectedLight.indirectDiffuse, vec3(4.0));
+        }
+        #include <opaque_fragment>
+        `
+      );
+  };
+  mat.customProgramCacheKey = () => 'dalat-hair-v1';
 }
 
 export function getTintedStandardMaterial(
@@ -311,8 +382,9 @@ export function getTintedStandardMaterial(
     emissiveIntensity,
   });
   if (slotKey === 'coat' || slotKey === 'scarf' || slotKey === 'beret') {
-    attachWoolClothRimSheen(mat, slotKey === 'scarf' ? 0.28 : 0.24);
+    attachWoolCloth(mat, slotKey === 'scarf' ? 0.28 : 0.24);
   }
+  if (slotKey === 'hair') attachHairShine(mat);
   TINTED_MAT_CACHE.set(key, mat);
   return mat;
 }
@@ -321,9 +393,9 @@ export function getTintedTexturedMaterial(
   origMat: THREE.MeshStandardMaterial,
   hexColor: string,
   emissiveIntensity = 0.045,
-  enableClothRim = false
+  surface: 'plain' | 'cloth' | 'hair' = 'plain'
 ): THREE.MeshStandardMaterial {
-  const key = `${origMat.uuid}|${hexColor}|${enableClothRim ? 'rim' : 'std'}`;
+  const key = `${origMat.uuid}|${hexColor}|${surface}`;
   const hit = TEXTURED_TINT_CACHE.get(key);
   if (hit) return hit;
 
@@ -332,8 +404,10 @@ export function getTintedTexturedMaterial(
   mat.color.copy(tint);
   mat.emissive.copy(tint);
   mat.emissiveIntensity = emissiveIntensity;
-  if (enableClothRim) {
-    attachWoolClothRimSheen(mat, 0.24);
+  if (surface === 'cloth') attachWoolCloth(mat, 0.24);
+  if (surface === 'hair') {
+    mat.roughness = 0.62;
+    attachHairShine(mat);
   }
   TEXTURED_TINT_CACHE.set(key, mat);
   return mat;
@@ -447,10 +521,12 @@ const SOFT_MIST_FRAG = /* glsl */ `
   varying vec3 vViewDir;
   void main() {
     float ndv = clamp(abs(dot(normalize(vViewNormal), normalize(vViewDir))), 0.0, 1.0);
-    float wisp = pow(ndv, 2.25);
+    float wisp = pow(ndv, 4.0);
     float alpha = wisp * uOpacity;
     if (alpha < 0.003) discard;
     gl_FragColor = vec4(uColor, alpha);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
   }
 `;
 
@@ -594,12 +670,12 @@ export function applyOutfitToClonedHiker(
         }
         if (mName.startsWith('Mat_Coat')) {
           return std.map
-            ? getTintedTexturedMaterial(std, outfit.coatColor, 0.045, true)
+            ? getTintedTexturedMaterial(std, outfit.coatColor, 0.045, 'cloth')
             : getTintedStandardMaterial('coat', outfit.coatColor, 0.78, 0.02, undefined, 0.05);
         }
         if (mName.startsWith('Mat_Hair')) {
           return std.map
-            ? getTintedTexturedMaterial(std, outfit.hairColor, 0.03)
+            ? getTintedTexturedMaterial(std, outfit.hairColor, 0.03, 'hair')
             : getTintedStandardMaterial('hair', outfit.hairColor, 0.74, 0.03, undefined, 0.04);
         }
         if (mName.startsWith('Mat_Scarf')) {
@@ -620,7 +696,7 @@ export function applyOutfitToClonedHiker(
           std.metalness = 0.02;
           std.emissive.set('#1C212C');
           std.emissiveIntensity = 0.095;
-          attachWoolClothRimSheen(std, 0.15);
+          attachWoolCloth(std, 0.15);
           std.userData.bottomTuned = true;
         }
         // Gentle warm dawn dermal bounce & soft subsurface rim on Ready Player Me face/skin textures
@@ -934,7 +1010,7 @@ export function HighlandAvatar({
       }),
       vaporMat1: createSoftMistWispMaterial('#F6FAFF', 0),
       vaporMat2: createSoftMistWispMaterial('#F6FAFF', 0),
-      steamMat: createSoftMistWispMaterial('#FFFDF8', 0.38),
+      steamMat: createSoftMistWispMaterial('#FFFDF8', 0.3),
       shadowMat: createContactShadowMaterial(),
     };
   }, []);
@@ -1534,7 +1610,8 @@ export function HighlandAvatar({
           Math.cos(cs.idleClock * 1.9 + i) * 0.014
         );
         const sc = (0.35 + u * 0.85) * Math.sin(u * Math.PI);
-        sm.scale.setScalar(Math.max(0.001, sc));
+        const width = Math.max(0.001, sc);
+        sm.scale.set(width, width * 2.4, width);
       }
     }
 

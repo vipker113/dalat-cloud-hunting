@@ -30,6 +30,7 @@ import {
   WeatherStateId,
   WindChimeNote,
 } from '@dalat/protocol';
+import { createFirstOutfit } from './firstOutfit';
 import { getNetController } from '../gameplay/netBridge';
 
 export type QualityTier = 'high' | 'medium' | 'mobile';
@@ -482,7 +483,7 @@ function loadInitialPersistedState(): PersistedStateV2 {
   const fallback: PersistedStateV2 = {
     version: 2,
     name: `Lữ Khách #${fallbackSuffix}`,
-    outfit: { ...DEFAULT_OUTFIT },
+    outfit: createFirstOutfit(),
     heldItem: 'soy_milk',
     discoveredLandmarks: { ...DEFAULT_LANDMARKS },
     discoveredWeathers: { golden_cloud_sea: true },

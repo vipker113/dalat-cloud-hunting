@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   type PassengerPoseStyle,
@@ -367,6 +368,32 @@ export function computeFrameScooterPoses(rawDt: number): Map<string, LiveScooter
 // Procedural Vertex-Colored Vintage Honda Super Cub 50 ("49-AA") Mesh Builder
 // ============================================================================
 
+/** Box with soft edges; the pressed steel of a real Cub has no sharp corners */
+function roundedBox(width: number, height: number, depth: number): THREE.BufferGeometry {
+  return new RoundedBoxGeometry(width, height, depth, 1, Math.min(width, height, depth) * 0.42);
+}
+
+/** Roughness, metalness and clear varnish of each material on the bike */
+type Finish = readonly [roughness: number, metalness: number, varnish: number];
+const PAINT: Finish = [0.42, 0.05, 1];
+const CHROME: Finish = [0.16, 0.95, 0];
+const CAST_ALUMINIUM: Finish = [0.46, 0.8, 0];
+const RUBBER: Finish = [0.88, 0, 0];
+const LEATHER: Finish = [0.52, 0, 0.25];
+const MATTE: Finish = [0.85, 0, 0];
+const LENS: Finish = [0.2, 0, 1];
+
+/** Everything not listed is painted steel */
+const FINISH_BY_COLOR: Record<string, Finish> = {
+  '#DCE3EA': CHROME, '#BCC5CE': CHROME, '#E4EBF2': CHROME, '#DCE4EC': CHROME, '#D8E0E8': CHROME, '#E6EEF5': CHROME,
+  '#CFD8E0': CHROME, '#E2EAF2': CHROME, '#E8F0F8': CHROME, '#E4ECF4': CHROME, '#C89B3C': CHROME,
+  '#8C949E': CAST_ALUMINIUM, '#A8B1BC': CAST_ALUMINIUM, '#7A828A': CAST_ALUMINIUM, '#4A5058': CAST_ALUMINIUM,
+  '#1F2124': RUBBER, '#F3ECDC': RUBBER, '#23262A': RUBBER, '#2A2E33': RUBBER, '#1E2024': RUBBER, '#24282E': RUBBER, '#2E3238': RUBBER,
+  '#7B4629': LEATHER, '#5B3420': LEATHER, '#9E5B36': LEATHER,
+  '#B68652': MATTE, '#8F6337': MATTE, '#466E49': MATTE, '#9E8BE8': MATTE, '#86A8F0': MATTE, '#EAB338': MATTE, '#F2C14E': MATTE,
+  '#F29B2E': LENS, '#F59E2D': LENS, '#FAF5E6': LENS,
+};
+
 function paintPart(geo: THREE.BufferGeometry, hex: string): THREE.BufferGeometry {
   const nonIndexed = geo.index ? geo.toNonIndexed() : geo;
   if (nonIndexed !== geo) geo.dispose();
@@ -387,6 +414,10 @@ function paintPart(geo: THREE.BufferGeometry, hex: string): THREE.BufferGeometry
     colors[i * 3 + 2] = Math.min(1, col.b * shade);
   }
   nonIndexed.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  const finish = FINISH_BY_COLOR[hex] ?? PAINT;
+  const finishes = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) finishes.set(finish, i * 3);
+  nonIndexed.setAttribute('finish', new THREE.BufferAttribute(finishes, 3));
   return nonIndexed;
 }
 
@@ -398,19 +429,33 @@ interface PaintGeoPair {
 const paintGeoCache = new Map<ScooterPaintId, PaintGeoPair>();
 let sharedWheelGeo: THREE.BufferGeometry | null = null;
 let sharedKickstandGeo: THREE.BufferGeometry | null = null;
-let sharedScooterBodyMat: THREE.MeshStandardMaterial | null = null;
+let sharedScooterBodyMat: THREE.MeshPhysicalMaterial | null = null;
 const plateTextureCache = new Map<string, THREE.CanvasTexture>();
 
-function getSharedScooterMaterial(): THREE.MeshStandardMaterial {
-  if (!sharedScooterBodyMat) {
-    sharedScooterBodyMat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.42,
-      metalness: 0.24,
-      envMapIntensity: 0.72,
-    });
-  }
-  return sharedScooterBodyMat;
+function getSharedScooterMaterial(): THREE.MeshPhysicalMaterial {
+  if (sharedScooterBodyMat) return sharedScooterBodyMat;
+  const mat = new THREE.MeshPhysicalMaterial({
+    vertexColors: true,
+    roughness: 1,
+    metalness: 1,
+    clearcoat: 1,
+    clearcoatRoughness: 0.09,
+    envMapIntensity: 1.25,
+  });
+  // One draw call for paint, chrome, rubber and leather: each vertex says what it is made of
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute vec3 finish;\nvarying vec3 vFinish;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFinish = finish;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vFinish;')
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = vFinish.x;')
+      .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = vFinish.y;')
+      .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nmaterial.clearcoat = vFinish.z;');
+  };
+  mat.customProgramCacheKey = () => 'dalat-cub-paint-v1';
+  sharedScooterBodyMat = mat;
+  return mat;
 }
 
 function getSharedWheelGeometry(): THREE.BufferGeometry {
@@ -493,12 +538,12 @@ function getPaintGeometries(paintId: ScooterPaintId): PaintGeoPair {
   cParts.push(paintPart(downTube, bodyHex));
 
   // Underbone central frame belly
-  const belly = new THREE.BoxGeometry(0.15, 0.14, 0.46);
+  const belly = roundedBox(0.15, 0.14, 0.46);
   belly.translate(0, 0.33, 0.02);
   cParts.push(paintPart(belly, bodyHex));
 
   // Sculpted rear body & fuel-tank shell beneath saddle
-  const rearBody = new THREE.BoxGeometry(0.24, 0.25, 0.62);
+  const rearBody = roundedBox(0.24, 0.25, 0.62);
   rearBody.translate(0, 0.52, -0.32);
   cParts.push(paintPart(rearBody, bodyHex));
 
@@ -520,23 +565,23 @@ function getPaintGeometries(paintId: ScooterPaintId): PaintGeoPair {
 
   // Classic wide cream front leg-shield ("bửng trắng Super Cub")
   for (const sx of [-0.145, 0.145]) {
-    const wing = new THREE.BoxGeometry(0.15, 0.52, 0.055);
+    const wing = roundedBox(0.15, 0.52, 0.055);
     wing.rotateX(-0.26);
     wing.rotateY(sx > 0 ? -0.18 : 0.18);
     wing.translate(sx, 0.54, 0.34);
     cParts.push(paintPart(wing, trimHex));
 
-    const lowerFlare = new THREE.BoxGeometry(0.16, 0.16, 0.18);
+    const lowerFlare = roundedBox(0.16, 0.16, 0.18);
     lowerFlare.translate(sx, 0.30, 0.24);
     cParts.push(paintPart(lowerFlare, trimHex));
   }
-  const shieldBridge = new THREE.BoxGeometry(0.22, 0.26, 0.06);
+  const shieldBridge = roundedBox(0.22, 0.26, 0.06);
   shieldBridge.rotateX(-0.28);
   shieldBridge.translate(0, 0.68, 0.41);
   cParts.push(paintPart(shieldBridge, trimHex));
 
   // Classic Honda front emblem badge
-  const frontBadge = new THREE.BoxGeometry(0.09, 0.045, 0.02);
+  const frontBadge = roundedBox(0.09, 0.045, 0.02);
   frontBadge.rotateX(-0.28);
   frontBadge.translate(0, 0.72, 0.445);
   cParts.push(paintPart(frontBadge, '#C89B3C'));
@@ -547,13 +592,13 @@ function getPaintGeometries(paintId: ScooterPaintId): PaintGeoPair {
   crankcase.translate(0, 0.26, 0.02);
   cParts.push(paintPart(crankcase, '#8C949E'));
 
-  const cylHead = new THREE.BoxGeometry(0.14, 0.11, 0.19);
+  const cylHead = roundedBox(0.14, 0.11, 0.19);
   cylHead.rotateX(-0.15);
   cylHead.translate(0, 0.27, 0.16);
   cParts.push(paintPart(cylHead, '#A8B1BC'));
 
   // Enclosed chain case on left side (+X) & dual rear chrome shock absorbers
-  const chainCase = new THREE.BoxGeometry(0.036, 0.105, 0.58);
+  const chainCase = roundedBox(0.036, 0.105, 0.58);
   chainCase.translate(0.115, 0.275, -0.31);
   cParts.push(paintPart(chainCase, '#7A828A'));
 
@@ -591,24 +636,24 @@ function getPaintGeometries(paintId: ScooterPaintId): PaintGeoPair {
   }
 
   // Front solo saddle (warm cognac vintage leather with cream piping)
-  const frontBase = new THREE.BoxGeometry(0.25, 0.035, 0.32);
+  const frontBase = roundedBox(0.25, 0.035, 0.32);
   frontBase.translate(0, 0.655, -0.05);
   cParts.push(paintPart(frontBase, trimHex));
 
-  const frontCushion = new THREE.BoxGeometry(0.24, 0.068, 0.30);
+  const frontCushion = roundedBox(0.24, 0.068, 0.30);
   frontCushion.translate(0, 0.695, -0.05);
   cParts.push(paintPart(frontCushion, '#7B4629'));
 
   // Rear pillion passenger seat ("yên sau chở người thương") + chrome grab bar
-  const rearRack = new THREE.BoxGeometry(0.24, 0.024, 0.36);
+  const rearRack = roundedBox(0.24, 0.024, 0.36);
   rearRack.translate(0, 0.665, -0.47);
   cParts.push(paintPart(rearRack, '#CFD8E0'));
 
-  const pillionPad = new THREE.BoxGeometry(0.235, 0.068, 0.31);
+  const pillionPad = roundedBox(0.235, 0.068, 0.31);
   pillionPad.translate(0, 0.71, -0.46);
   cParts.push(paintPart(pillionPad, '#5B3420'));
 
-  const pillionStripe = new THREE.BoxGeometry(0.24, 0.07, 0.07);
+  const pillionStripe = roundedBox(0.24, 0.07, 0.07);
   pillionStripe.translate(0, 0.711, -0.46);
   cParts.push(paintPart(pillionStripe, '#9E5B36'));
 
@@ -618,11 +663,11 @@ function getPaintGeometries(paintId: ScooterPaintId): PaintGeoPair {
   cParts.push(paintPart(grabRail, '#E2EAF2'));
 
   // Cozy Đà Lạt woven rattan rear flower basket with Hydrangea & Dã Quỳ blooms
-  const basket = new THREE.BoxGeometry(0.25, 0.15, 0.19);
+  const basket = roundedBox(0.25, 0.15, 0.19);
   basket.translate(0, 0.755, -0.74);
   cParts.push(paintPart(basket, '#B68652'));
 
-  const basketRim = new THREE.BoxGeometry(0.27, 0.026, 0.21);
+  const basketRim = roundedBox(0.27, 0.026, 0.21);
   basketRim.translate(0, 0.83, -0.74);
   cParts.push(paintPart(basketRim, '#8F6337'));
 
@@ -643,7 +688,7 @@ function getPaintGeometries(paintId: ScooterPaintId): PaintGeoPair {
   }
 
   // Rear license plate backing bracket & amber turn winkers
-  const plateBack = new THREE.BoxGeometry(0.175, 0.115, 0.014);
+  const plateBack = roundedBox(0.175, 0.115, 0.014);
   plateBack.rotateX(0.24);
   plateBack.translate(0, 0.43, -0.885);
   cParts.push(paintPart(plateBack, '#24282E'));
@@ -676,7 +721,7 @@ function getPaintGeometries(paintId: ScooterPaintId): PaintGeoPair {
   fParts.push(paintPart(frontFender, bodyHex));
 
   // Gull-wing Super Cub handlebar shroud
-  const barCenter = new THREE.BoxGeometry(0.26, 0.085, 0.13);
+  const barCenter = roundedBox(0.26, 0.085, 0.13);
   barCenter.translate(0, 0.90, -0.10);
   fParts.push(paintPart(barCenter, bodyHex));
 
@@ -724,7 +769,7 @@ function getPaintGeometries(paintId: ScooterPaintId): PaintGeoPair {
   fParts.push(paintPart(lampShell, '#E4ECF4'));
 
   // Optional front wire parcel rack above front fender
-  const frontRack = new THREE.BoxGeometry(0.17, 0.016, 0.15);
+  const frontRack = roundedBox(0.17, 0.016, 0.15);
   frontRack.rotateX(0.18);
   frontRack.translate(0, 0.63, 0.09);
   fParts.push(paintPart(frontRack, '#CFD8E0'));
@@ -775,6 +820,41 @@ function getLicensePlateTexture(plateLabel: string): THREE.CanvasTexture | null 
   return tex;
 }
 
+/** Headlight beam in the mist: brightest at the lamp, no visible edge */
+function createBeamMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: { uStrength: { value: 0.05 } },
+    vertexShader: /* glsl */ `
+      varying vec3 vNormalView;
+      varying vec3 vToCamera;
+      varying float vAlong;
+      void main() {
+        vec4 viewPosition = modelViewMatrix * vec4(position, 1.0);
+        vNormalView = normalMatrix * normal;
+        vToCamera = -viewPosition.xyz;
+        vAlong = clamp(position.z / 5.65, 0.0, 1.0);
+        gl_Position = projectionMatrix * viewPosition;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uStrength;
+      varying vec3 vNormalView;
+      varying vec3 vToCamera;
+      varying float vAlong;
+      void main() {
+        float facing = abs(dot(normalize(vNormalView), normalize(vToCamera)));
+        float fade = (1.0 - vAlong) * (1.0 - vAlong);
+        gl_FragColor = vec4(vec3(1.0, 0.8, 0.5) * uStrength * fade * facing * facing, 1.0);
+        #include <colorspace_fragment>
+      }
+    `,
+    transparent: true,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+}
+
 // ============================================================================
 // Per-Scooter 3D Articulated Instance Component
 // ============================================================================
@@ -793,8 +873,6 @@ function SingleSuperCub50({ scooter, castBikeShadow }: SingleSuperCubProps) {
   const lightConeRef = useRef<THREE.Mesh>(null);
   const hornRingRef = useRef<THREE.Mesh>(null);
 
-  const puffRefs = useRef<Array<THREE.Mesh | null>>([null, null, null]);
-  const dustRefs = useRef<Array<THREE.Mesh | null>>([null, null, null, null]);
   const hornAgeRef = useRef<number>(99);
   const lastHornTsRef = useRef<number>(0);
 
@@ -817,17 +895,10 @@ function SingleSuperCub50({ scooter, castBikeShadow }: SingleSuperCubProps) {
       emissiveIntensity: 2.2,
       roughness: 0.15,
     });
-    const coneGeo = new THREE.ConeGeometry(0.95, 5.6, 16, 1, true);
+    const coneGeo = new THREE.ConeGeometry(0.95, 5.6, 32, 1, true);
     coneGeo.rotateX(-Math.PI / 2);
     coneGeo.translate(0, 0, 2.85);
-    const coneMat = new THREE.MeshBasicMaterial({
-      color: '#FFE0A3',
-      transparent: true,
-      opacity: 0.08,
-      side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
+    const coneMat = createBeamMaterial();
     const brakeMat = new THREE.MeshStandardMaterial({
       color: '#B81D18',
       emissive: '#FF261B',
@@ -840,18 +911,6 @@ function SingleSuperCub50({ scooter, castBikeShadow }: SingleSuperCubProps) {
       roughness: 0.52,
       metalness: 0.12,
     });
-    const vaporMat = new THREE.MeshBasicMaterial({
-      color: '#F2F6FA',
-      transparent: true,
-      opacity: 0.22,
-      depthWrite: false,
-    });
-    const dustMat = new THREE.MeshBasicMaterial({
-      color: '#B87452',
-      transparent: true,
-      opacity: 0.34,
-      depthWrite: false,
-    });
     const hornRingMat = new THREE.MeshBasicMaterial({
       color: '#FFE49E',
       transparent: true,
@@ -860,7 +919,6 @@ function SingleSuperCub50({ scooter, castBikeShadow }: SingleSuperCubProps) {
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
-    const puffGeo = new THREE.DodecahedronGeometry(0.058, 0);
     const ringGeo = new THREE.RingGeometry(0.14, 0.21, 20);
     return {
       headlampMat,
@@ -868,10 +926,7 @@ function SingleSuperCub50({ scooter, castBikeShadow }: SingleSuperCubProps) {
       coneMat,
       brakeMat,
       plateMat,
-      vaporMat,
-      dustMat,
       hornRingMat,
-      puffGeo,
       ringGeo,
     };
   }, [plateTex]);
@@ -883,10 +938,7 @@ function SingleSuperCub50({ scooter, castBikeShadow }: SingleSuperCubProps) {
       fxMats.coneMat.dispose();
       fxMats.brakeMat.dispose();
       fxMats.plateMat.dispose();
-      fxMats.vaporMat.dispose();
-      fxMats.dustMat.dispose();
       fxMats.hornRingMat.dispose();
-      fxMats.puffGeo.dispose();
       fxMats.ringGeo.dispose();
     };
   }, [fxMats]);
@@ -945,7 +997,7 @@ function SingleSuperCub50({ scooter, castBikeShadow }: SingleSuperCubProps) {
 
     if (lightConeRef.current) {
       lightConeRef.current.visible = pose.headlightOn;
-      fxMats.coneMat.opacity = isLowLight ? 0.135 : 0.045;
+      fxMats.coneMat.uniforms.uStrength.value = isLowLight ? 0.3 : 0.05;
     }
 
     // Rear brake light intensity
@@ -984,48 +1036,6 @@ function SingleSuperCub50({ scooter, castBikeShadow }: SingleSuperCubProps) {
       } else {
         hornRingRef.current.visible = false;
       }
-    }
-
-    // Exhaust cold-morning vapor wisps (from right-side muffler tip at [-0.165, 0.235, -0.73])
-    const emitExhaust = !pose.parked;
-    for (let i = 0; i < 3; i++) {
-      const m = puffRefs.current[i];
-      if (!m) continue;
-      if (!emitExhaust) {
-        m.visible = false;
-        continue;
-      }
-      const rate = 1.4 + Math.min(2.6, pose.speedKmh * 0.05);
-      const u = (((elapsed * rate + i * 0.33) % 1) + 1) % 1;
-      m.visible = true;
-      m.position.set(
-        -0.165 + Math.sin(elapsed * 5 + i) * 0.03 * u,
-        0.235 + u * 0.16,
-        -0.73 - u * (0.38 + pose.speedKmh * 0.012)
-      );
-      m.scale.setScalar(0.45 + u * 1.45);
-    }
-
-    // Rear-tire red-basalt drift & landing dust puffs
-    const emitDust =
-      (pose.grounded && (pose.isDrifting || pose.speedKmh > 26)) ||
-      pose.landingImpact > 0.15;
-    for (let i = 0; i < 4; i++) {
-      const dm = dustRefs.current[i];
-      if (!dm) continue;
-      if (!emitDust) {
-        dm.visible = false;
-        continue;
-      }
-      const u = (((elapsed * 2.8 + i * 0.25) % 1) + 1) % 1;
-      const spread = pose.isDrifting || pose.landingImpact > 0.2 ? 0.26 : 0.1;
-      dm.visible = true;
-      dm.position.set(
-        ((i % 2 === 0 ? -1 : 1) * spread + Math.sin(elapsed * 7 + i) * 0.08) * u,
-        0.08 + u * 0.24 - pose.chassisDipY,
-        -0.64 - u * 0.65
-      );
-      dm.scale.setScalar((0.6 + u * 1.9) * (pose.isDrifting ? 1.35 : 0.85));
     }
   });
 
@@ -1114,32 +1124,6 @@ function SingleSuperCub50({ scooter, castBikeShadow }: SingleSuperCubProps) {
           castShadow={isLocalScooter}
         />
       </group>
-
-      {/* Cold-Morning Muffler Exhaust Vapor Wisps */}
-      {[0, 1, 2].map((idx) => (
-        <mesh
-          key={`vap-${idx}`}
-          ref={(el) => {
-            puffRefs.current[idx] = el;
-          }}
-          geometry={fxMats.puffGeo}
-          material={fxMats.vaporMat}
-          visible={false}
-        />
-      ))}
-
-      {/* Red-Basalt Trail Drift & Landing Dust Puffs */}
-      {[0, 1, 2, 3].map((idx) => (
-        <mesh
-          key={`dust-${idx}`}
-          ref={(el) => {
-            dustRefs.current[idx] = el;
-          }}
-          geometry={fxMats.puffGeo}
-          material={fxMats.dustMat}
-          visible={false}
-        />
-      ))}
     </group>
   );
 }
