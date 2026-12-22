@@ -6,6 +6,9 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { MeshoptDecoder } from 'meshoptimizer';
 import { sampleGroundHeight } from '@dalat/protocol';
 import { finishLoadStep } from '../loading/loadProgress';
+import { lighting } from '../environment/lighting';
+import { createMenuMaterial, dressCafe, updateCafeLights } from './cafeInterior';
+import { buildHydrangeaBush } from './plantGeometry';
 import { useGameStore } from '../store/gameStore';
 
 function clamp(v: number, min: number, max: number): number {
@@ -44,6 +47,8 @@ function getConfiguredGltfLoader(): Promise<GLTFLoader> {
 }
 
 const CAFE_AND_BRIDGE_URL = '/assets/models/hero_cafe_mo_suong_cau_go_bridge.glb';
+/** Tiệm Cà Phê Gỗ "Mơ Sương" */
+const CAFE_ORIGIN = new THREE.Vector3(-38, 135.15, 30);
 const CAMPFIRE_URL = '/assets/models/campfire_stage.glb?v=webp1';
 
 async function fetchGlbMaster(url: string): Promise<THREE.Group | null> {
@@ -73,6 +78,7 @@ async function fetchGlbMaster(url: string): Promise<THREE.Group | null> {
           }
         }
       });
+      if (url === CAFE_AND_BRIDGE_URL) dressCafe(gltf.scene, CAFE_ORIGIN);
       return gltf.scene;
     } catch {
       // Allow retry if file is still being written during hot-reload
@@ -275,6 +281,62 @@ function SingleWindTurbine({ position, yaw, phase, castShadow, beaconMaterial }:
   );
 }
 
+/** Flower pots along the café wall and the railing: x, z, size (café coordinates) */
+const FLOWER_POTS: ReadonlyArray<readonly [number, number, number]> = [
+  [-2.75, 5.35, 1],
+  [-2.8, -5.3, 1.05],
+  [-2.85, 2.2, 0.7],
+  [-7.6, 6.75, 0.95],
+  [-3.6, 6.8, 0.8],
+  [13.1, 9.6, 1.05],
+  [13.1, -9.6, 1],
+];
+
+function VerandaDecor() {
+  const { potGeometry, flowerGeometry, potMaterial, flowerMaterial, menuMaterial } = useMemo(() => {
+    const pots: THREE.BufferGeometry[] = [];
+    const flowers: THREE.BufferGeometry[] = [];
+    const palettes = [['#4C6FD0', '#A9C6FF'], ['#CF6F9C', '#F9CFE0'], ['#7A5BC4', '#CDB4F6']];
+    FLOWER_POTS.forEach(([x, z, size], i) => {
+      const pot = new THREE.CylinderGeometry(0.27, 0.19, 0.4, 14);
+      pot.scale(size, size, size).translate(x, 0.16 + 0.2 * size, z);
+      pots.push(pot);
+      const [deep, pale] = palettes[i % palettes.length];
+      flowers.push(buildHydrangeaBush(20 + i, deep, pale).scale(size, size, size).translate(x, 0.16 + 0.34 * size, z));
+    });
+    const result = {
+      potGeometry: mergeGeometries(pots, false),
+      flowerGeometry: mergeGeometries(flowers, false),
+      potMaterial: new THREE.MeshStandardMaterial({ color: '#A65C3C', roughness: 0.85 }),
+      flowerMaterial: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, side: THREE.DoubleSide }),
+      menuMaterial: createMenuMaterial(),
+    };
+    for (const g of [...pots, ...flowers]) g.dispose();
+    return result;
+  }, []);
+  useEffect(
+    () => () => {
+      potGeometry.dispose();
+      flowerGeometry.dispose();
+      potMaterial.dispose();
+      flowerMaterial.dispose();
+      menuMaterial.map?.dispose();
+      menuMaterial.dispose();
+    },
+    [potGeometry, flowerGeometry, potMaterial, flowerMaterial, menuMaterial]
+  );
+
+  return (
+    <group name="VerandaDecor">
+      <mesh geometry={potGeometry} material={potMaterial} castShadow receiveShadow />
+      <mesh geometry={flowerGeometry} material={flowerMaterial} castShadow receiveShadow />
+      <mesh position={[-2.55, 0.74, 4.35]} rotation={[-0.16, Math.PI / 2 - 0.35, 0, 'YXZ']} material={menuMaterial} castShadow receiveShadow>
+        <boxGeometry args={[0.72, 1.12, 0.04]} />
+      </mesh>
+    </group>
+  );
+}
+
 export function HeroLandmarks() {
   const cafeScene = useSafeGlbClone(CAFE_AND_BRIDGE_URL, true, 'CafeMoSuong');
   const cauGoScene = useSafeGlbClone(CAFE_AND_BRIDGE_URL, true, 'CauGoSanMay');
@@ -283,7 +345,6 @@ export function HeroLandmarks() {
   const campfireLightRef = useRef<THREE.PointLight>(null);
   const cafeWarmLightRef = useRef<THREE.PointLight>(null);
   const flameCoreRef = useRef<THREE.Mesh>(null);
-
 
   // Ground any built-in short stilt poles in cau_go_bridge.glb (local y < -1.2) all the way into solid hillside terrain!
   useEffect(() => {
@@ -418,7 +479,7 @@ export function HeroLandmarks() {
       Math.cos(t * 21.1) * 0.05;
 
     if (campfireLightRef.current) {
-      const duskWarmth = gh < 6.5 || gh > 16.5 ? 3.2 : 1.8;
+      const duskWarmth = 1.8 + 9 * lighting.lampGlow;
       campfireLightRef.current.intensity = duskWarmth * flicker;
     }
 
@@ -428,8 +489,9 @@ export function HeroLandmarks() {
       flameCoreRef.current.rotation.y = t * 1.8;
     }
 
+    updateCafeLights();
     if (cafeWarmLightRef.current) {
-      cafeWarmLightRef.current.intensity = gh < 6.3 || gh > 16.8 ? 2.6 : 0.85;
+      cafeWarmLightRef.current.intensity = 0.85 + 11 * lighting.lampGlow;
     }
   });
 
@@ -438,6 +500,7 @@ export function HeroLandmarks() {
       {/* 1. Tiệm Cà Phê Gỗ "Mơ Sương" at [-38, 135.15, 30] (visual veranda plank tops sit at 135.307m) */}
       <group position={[-38, 135.15, 30]} name="Landmark_CafeMoSuong">
         {cafeScene ? <primitive object={cafeScene} /> : <CafeMoSuongFallback />}
+        <VerandaDecor />
         <pointLight
           ref={cafeWarmLightRef}
           position={[2.5, 2.8, 0]}
@@ -472,7 +535,6 @@ export function HeroLandmarks() {
           beaconMaterial={beaconMaterial}
         />
       ))}
-
 
       {/* 5. Acoustic Campfire Stage at [-53, 135.15, 24] with flickering #FF8C42 PointLight */}
       <group position={[-53, 135.15, 24]} name="Landmark_CampfireStage">

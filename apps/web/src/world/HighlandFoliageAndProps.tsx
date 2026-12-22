@@ -17,6 +17,13 @@ import { lighting } from '../environment/lighting';
 import { getNoiseTexture } from '../environment/noiseTexture';
 import { useGameStore } from '../store/gameStore';
 import { extractWorldBakedMesh, dequantizeGeometryToFloat32 } from './glbGeometry';
+import {
+  buildDaisyPatch,
+  buildHydrangeaBush,
+  buildMossRock,
+  buildRoseMyrtleBush,
+  buildWildSunflowerBush,
+} from './plantGeometry';
 import { PineForest, readPineModels, type PineModels } from './PineForest';
 import {
   getDeterministicPinesAndLanterns,
@@ -124,7 +131,6 @@ interface RealFoliageGlbBundle {
   phFernMat: THREE.Material;
   phShrubGeo: THREE.BufferGeometry;
   phShrubMat: THREE.Material;
-  mossRockGeo: THREE.BufferGeometry;
 }
 
 let realFoliageBundlePromise: Promise<RealFoliageGlbBundle | null> | null = null;
@@ -138,39 +144,15 @@ function loadRealFoliageGlbBundle(): Promise<RealFoliageGlbBundle | null> {
       const loader = new GLTFLoader();
       loader.setMeshoptDecoder(MeshoptDecoder);
 
-      const [pines, benchGltf, botGltf, rocksGltf] = await Promise.all([
+      const [pines, benchGltf, botGltf] = await Promise.all([
         loader.loadAsync('/assets/models/dalat_pines.glb').then((gltf) => readPineModels(gltf.scene)),
         loader.loadAsync('/assets/models/ph_wooden_bench.glb?v=webp1'),
         loader.loadAsync('/assets/models/ph_botanicals.glb?v=webp1'),
-        loader.loadAsync('/assets/models/highland_rocks_and_clouds.glb'),
       ]);
 
       const bench = extractWorldBakedMesh(benchGltf.scene, 'PH_WoodenBench');
       const fern = extractWorldBakedMesh(botGltf.scene, 'PH_Fern');
       const shrub = extractWorldBakedMesh(botGltf.scene, 'PH_Shrub');
-
-      // Merge MossRockA primitives into 1 vertex-colored geometry
-      rocksGltf.scene.updateMatrixWorld(true);
-      const rockParts: THREE.BufferGeometry[] = [];
-      rocksGltf.scene.traverse((obj) => {
-        if ((obj as THREE.Mesh).isMesh && (obj.name.startsWith('MossRockA') || obj.parent?.name === 'MossRockA')) {
-          const m = obj as THREE.Mesh;
-          const g = dequantizeGeometryToFloat32(m.geometry);
-          g.applyMatrix4(m.matrixWorld);
-          const mName = ((Array.isArray(m.material) ? m.material[0] : m.material)?.name || '').toLowerCase();
-          rockParts.push(
-            colorizeGeometry(
-              g,
-              mName.includes('green') ? '#4A7C44' : '#6A717A',
-              mName.includes('green') ? '#2B4E2B' : '#3E444D',
-              true
-            )
-          );
-          g.dispose();
-        }
-      });
-      const mossRockGeo = rockParts.length > 0 ? mergeGeometries(rockParts, false) : new THREE.DodecahedronGeometry(0.6, 0);
-      for (const rp of rockParts) rp.dispose();
 
       if (!pines || !bench || !fern || !shrub) {
         return null;
@@ -200,7 +182,6 @@ function loadRealFoliageGlbBundle(): Promise<RealFoliageGlbBundle | null> {
         phFernMat: fern.mat,
         phShrubGeo: shrub.geo,
         phShrubMat: shrub.mat,
-        mossRockGeo,
       };
     } catch {
       realFoliageBundlePromise = null;
@@ -212,6 +193,34 @@ function loadRealFoliageGlbBundle(): Promise<RealFoliageGlbBundle | null> {
 }
 
 void loadRealFoliageGlbBundle().then(() => finishLoadStep('foliage'));
+
+interface PlantVariant {
+  name: string;
+  geometry: THREE.BufferGeometry;
+  sectors: THREE.Matrix4[][];
+  /** Too small to notice farther away than this (meters) */
+  cullDistance: number;
+}
+
+/** Hands out the places in turn to the variants of a plant */
+function spreadVariants(
+  name: string,
+  geometries: THREE.BufferGeometry[],
+  matrices: THREE.Matrix4[],
+  cullDistance: number
+): PlantVariant[] {
+  return geometries.map((geometry, v) => ({
+    name: `${name}_${v}`,
+    geometry,
+    sectors: bucketMatricesBySector(
+      matrices.filter((_, i) => i % geometries.length === v),
+      7,
+      -230,
+      230
+    ),
+    cullDistance,
+  }));
+}
 
 function buildTeaHedgeGeometry(): THREE.BufferGeometry {
   const box = new THREE.BoxGeometry(2.68, 0.96, 1.32, 6, 3, 4);
@@ -234,146 +243,6 @@ function buildTeaHedgeGeometry(): THREE.BufferGeometry {
   const out = colorizeGeometry(box, '#64A23A', '#21421C', true);
   box.dispose();
   return out;
-}
-
-/**
- * Builds an arched, tapered botanical leaf blade with a natural midrib V-fold (double-sided).
- */
-function buildBotanicalLeafBlade(width: number, length: number, arch: number): THREE.BufferGeometry {
-  const plane = new THREE.PlaneGeometry(width, length, 2, 3);
-  const pos = plane.getAttribute('position') as THREE.BufferAttribute;
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const u = (pos.getY(i) + length * 0.5) / length; // 0 (stem) -> 1 (tip)
-    // Natural ovate leaf silhouette: narrow petiole -> broad belly -> pointed tip
-    const profile = Math.sin(Math.pow(clamp(u, 0, 1), 0.72) * Math.PI);
-    const lx = x * (0.14 + 0.86 * profile);
-    const vFold = Math.abs(x / (width * 0.5 + 1e-4)) * width * 0.16 * profile;
-    const droop = -arch * u * u * length;
-    pos.setXYZ(i, lx, u * length * 0.86, vFold + droop);
-  }
-  return plane;
-}
-
-function buildDaQuyClusterGeometry(): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-
-  // 1. Lush layered rosette of 14 arched botanical leaves + woody stems (zero rock-like Icosahedron blobs!)
-  const leafCount = 14;
-  for (let i = 0; i < leafCount; i++) {
-    const ring = i < 8 ? 0 : 1;
-    const ang = (i / (ring === 0 ? 8 : 6)) * Math.PI * 2 + ring * 0.42;
-    const len = ring === 0 ? 0.52 + (i % 3) * 0.06 : 0.42 + (i % 2) * 0.06;
-    const wid = ring === 0 ? 0.24 : 0.2;
-    const leaf = buildBotanicalLeafBlade(wid, len, 0.34);
-    leaf.rotateX(ring === 0 ? 0.78 : 0.48);
-    leaf.rotateY(ang);
-    leaf.translate(Math.sin(ang) * 0.08, ring === 0 ? 0.12 : 0.28, Math.cos(ang) * 0.08);
-    parts.push(colorizeGeometry(leaf, ring === 0 ? '#467E3B' : '#538E43', '#1E3D1C', true));
-    leaf.dispose();
-  }
-
-  const flowerOffsets: Array<[number, number, number, number]> = [
-    [0.0, 0.74, 0.02, 1.05],
-    [0.32, 0.62, 0.2, 0.92],
-    [-0.31, 0.64, 0.16, 0.95],
-    [0.04, 0.63, -0.29, 0.9],
-    [-0.18, 0.56, -0.18, 0.84],
-  ];
-
-  for (const [fx, fy, fz, sc] of flowerOffsets) {
-    // Slender green flower stalk
-    const stalk = new THREE.CylinderGeometry(0.014, 0.022, fy, 5);
-    stalk.translate(fx * 0.55, fy * 0.5, fz * 0.55);
-    parts.push(colorizeGeometry(stalk, '#487E3A', '#22421F', true));
-    stalk.dispose();
-
-    // 8 golden-amber Dã Quỳ ray petals per blossom head
-    const petalCount = 8;
-    for (let p = 0; p < petalCount; p++) {
-      const a = (p / petalCount) * Math.PI * 2 + fx;
-      const petal = buildBotanicalLeafBlade(0.062 * sc, 0.175 * sc, 0.22);
-      petal.rotateX(Math.PI * 0.44);
-      petal.rotateY(a);
-      petal.rotateX(fx * 0.32 + 0.12);
-      petal.rotateZ(-fz * 0.32);
-      petal.translate(fx, fy, fz);
-      parts.push(colorizeGeometry(petal, '#FFC824', '#DF7B08', true));
-      petal.dispose();
-    }
-
-    const disc = new THREE.IcosahedronGeometry(0.056 * sc, 1);
-    disc.scale(1.0, 0.52, 1.0);
-    disc.translate(fx, fy + 0.014, fz);
-    parts.push(colorizeGeometry(disc, '#8F4408', '#4A2004', true));
-    disc.dispose();
-  }
-
-  const merged = mergeGeometries(parts, false);
-  for (const p of parts) p.dispose();
-  return merged;
-}
-
-function buildHydrangeaGeometry(): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-
-  // 1. Broad, serrated-silhouette glossy green Hydrangea leaves in 2 organic tiers (zero boulder blocks!)
-  const leafCount = 14;
-  for (let i = 0; i < leafCount; i++) {
-    const tier = i < 8 ? 0 : 1;
-    const ang = (i / (tier === 0 ? 8 : 6)) * Math.PI * 2 + tier * 0.52;
-    const len = tier === 0 ? 0.46 + (i % 3) * 0.05 : 0.36 + (i % 2) * 0.05;
-    const wid = tier === 0 ? 0.26 : 0.22;
-    const leaf = buildBotanicalLeafBlade(wid, len, 0.3);
-    leaf.rotateX(tier === 0 ? 0.84 : 0.52);
-    leaf.rotateY(ang);
-    leaf.translate(Math.sin(ang) * 0.09, tier === 0 ? 0.1 : 0.24, Math.cos(ang) * 0.09);
-    parts.push(colorizeGeometry(leaf, tier === 0 ? '#3A6F3E' : '#48824B', '#19361E', true));
-    leaf.dispose();
-  }
-
-  // 2. Plush spherical Da Lat Cẩm Tú Cầu flower heads with delicate outer florets
-  const panicles: Array<[number, number, number, number, string, string]> = [
-    [-0.19, 0.48, 0.13, 0.145, '#9EC0FA', '#6585CE'],
-    [0.2, 0.51, 0.09, 0.152, '#C2B3FA', '#7F70C4'],
-    [-0.02, 0.54, -0.15, 0.158, '#8EB2F5', '#5B7AC2'],
-    [0.05, 0.44, 0.21, 0.132, '#D2E2FF', '#88A4DA'],
-  ];
-
-  const floretDirs: ReadonlyArray<[number, number, number]> = [
-    [0.0, 1.0, 0.0],
-    [0.72, 0.65, 0.24],
-    [-0.68, 0.66, 0.31],
-    [0.18, 0.68, -0.71],
-    [-0.22, 0.64, 0.73],
-    [0.86, 0.28, -0.42],
-    [-0.84, 0.3, -0.45],
-  ];
-
-  for (const [bx, by, bz, rad, topHex, botHex] of panicles) {
-    const stem = new THREE.CylinderGeometry(0.014, 0.02, by, 5);
-    stem.translate(bx * 0.6, by * 0.5, bz * 0.6);
-    parts.push(colorizeGeometry(stem, '#3E7240', '#1D3920', true));
-    stem.dispose();
-
-    const core = new THREE.IcosahedronGeometry(rad, 1);
-    core.scale(1.06, 0.86, 1.06);
-    core.translate(bx, by, bz);
-    parts.push(colorizeGeometry(core, topHex, botHex, true));
-    core.dispose();
-
-    for (const [dx, dy, dz] of floretDirs) {
-      const f = new THREE.IcosahedronGeometry(rad * 0.44, 0);
-      f.scale(1.12, 0.62, 1.12);
-      f.translate(bx + dx * rad * 0.78, by + dy * rad * 0.68, bz + dz * rad * 0.78);
-      parts.push(colorizeGeometry(f, topHex, botHex, true));
-      f.dispose();
-    }
-  }
-
-  const merged = mergeGeometries(parts, false);
-  for (const p of parts) p.dispose();
-  return merged;
 }
 
 function buildPinkGrassTuftGeometry(): THREE.BufferGeometry {
@@ -694,6 +563,7 @@ function SingleSectorInstancedMesh({
   castShadow = false,
   receiveShadow = false,
   shadowCullRadius = 0,
+  cullDistance = Infinity,
 }: {
   geometry: THREE.BufferGeometry;
   material: THREE.Material;
@@ -702,6 +572,7 @@ function SingleSectorInstancedMesh({
   castShadow?: boolean;
   receiveShadow?: boolean;
   shadowCullRadius?: number;
+  cullDistance?: number;
 }) {
   const ref = useRef<THREE.InstancedMesh>(null);
   const frameTickRef = useRef(0);
@@ -729,19 +600,17 @@ function SingleSectorInstancedMesh({
     mesh.computeBoundingSphere();
   }, [matrices, geometry]);
 
-  useFrame(() => {
-    if (!castShadow || shadowCullRadius <= 0) return;
+  useFrame(({ camera }) => {
+    const limitsShadow = castShadow && shadowCullRadius > 0;
+    if (!limitsShadow && cullDistance === Infinity) return;
     frameTickRef.current = (frameTickRef.current + 1) % 12;
     if (frameTickRef.current !== 0) return;
     const mesh = ref.current;
     if (!mesh) return;
-    const lt = useGameStore.getState().localTransient;
-    const dx = sectorCenter.x - lt.x;
-    const dz = sectorCenter.z - lt.z;
-    const withinShadowBox = dx * dx + dz * dz <= shadowCullRadius * shadowCullRadius;
-    if (mesh.castShadow !== withinShadowBox) {
-      mesh.castShadow = withinShadowBox;
-    }
+    const distance = Math.hypot(sectorCenter.x - camera.position.x, sectorCenter.z - camera.position.z);
+    const toEdge = distance - (mesh.boundingSphere?.radius ?? 0);
+    if (limitsShadow) mesh.castShadow = toEdge <= shadowCullRadius;
+    mesh.visible = toEdge <= cullDistance;
   });
 
   return (
@@ -765,6 +634,7 @@ function SectoredInstancedGroup({
   castShadow = false,
   receiveShadow = false,
   shadowCullRadius = 0,
+  cullDistance = Infinity,
 }: {
   name: string;
   sectors: THREE.Matrix4[][];
@@ -774,6 +644,7 @@ function SectoredInstancedGroup({
   castShadow?: boolean;
   receiveShadow?: boolean;
   shadowCullRadius?: number;
+  cullDistance?: number;
 }) {
   return (
     <group name={name}>
@@ -787,6 +658,7 @@ function SectoredInstancedGroup({
           castShadow={castShadow}
           receiveShadow={receiveShadow}
           shadowCullRadius={shadowCullRadius}
+          cullDistance={cullDistance}
         />
       ))}
     </group>
@@ -838,6 +710,11 @@ export function HighlandFoliageAndProps() {
     // 1b. Poly Haven Botanical Ferns, Shrubs & Quaternius Mossy Rocks along pine forest edges & trails!
     const fernMatrices: THREE.Matrix4[] = [];
     const shrubMatrices: THREE.Matrix4[] = [];
+    const mossRockGeos = [
+      buildMossRock(2, [1.1, 0.85, 0.95]),
+      buildMossRock(7, [1.5, 0.6, 1.0]),
+      buildMossRock(13, [0.85, 1.15, 0.8]),
+    ];
     const mossRockMatrices: THREE.Matrix4[] = [];
     for (let i = 0; i < 2200 && fernMatrices.length < 160; i++) {
       const fx = (seededHash(i * 6.13 + 71) - 0.5) * 420;
@@ -916,9 +793,9 @@ export function HighlandFoliageAndProps() {
     }
 
     // 3. Seasonal Highland Wildflowers
-    const daQuyGeo = buildDaQuyClusterGeometry();
+    const daQuyGeos = [buildWildSunflowerBush(3, 8), buildWildSunflowerBush(12, 11)];
     const daQuyMatrices: THREE.Matrix4[] = [];
-    for (let i = 0; i < 1600 && daQuyMatrices.length < 185; i++) {
+    for (let i = 0; i < 1600 && daQuyMatrices.length < 210; i++) {
       const tAlong = seededHash(i * 5.1 + 101);
       const baseX = 18 - tAlong * 69 + (seededHash(i * 7.7 + 202) - 0.5) * 32;
       const baseZ = 128 - tAlong * 100 + (seededHash(i * 9.3 + 303) - 0.5) * 32;
@@ -940,7 +817,11 @@ export function HighlandFoliageAndProps() {
       daQuyMatrices.push(dummy.matrix.clone());
     }
 
-    const hydrangeaGeo = buildHydrangeaGeometry();
+    const hydrangeaGeos = [
+      buildHydrangeaBush(5, '#4C6FD0', '#A9C6FF'),
+      buildHydrangeaBush(6, '#7A5BC4', '#CDB4F6'),
+      buildHydrangeaBush(7, '#CF6F9C', '#F9CFE0'),
+    ];
     const hydrangeaMatrices: THREE.Matrix4[] = [];
     for (let i = 0; i < 1400 && hydrangeaMatrices.length < 175; i++) {
       const nearCafe = i % 2 === 0;
@@ -967,6 +848,30 @@ export function HighlandFoliageAndProps() {
       dummy.scale.setScalar(sc);
       dummy.updateMatrix();
       hydrangeaMatrices.push(dummy.matrix.clone());
+    }
+
+    // 3b. Hoa sim and daisies all over the hills, along the trails and beside the rocks
+    const roseMyrtleGeo = buildRoseMyrtleBush(4);
+    const daisyGeo = buildDaisyPatch(9);
+    const roseMyrtleMatrices: THREE.Matrix4[] = [];
+    const daisyMatrices: THREE.Matrix4[] = [];
+    for (let i = 0; i < 5200 && roseMyrtleMatrices.length + daisyMatrices.length < 620; i++) {
+      const x = (seededHash(i * 4.71 + 401) - 0.5) * 440;
+      const z = (seededHash(i * 8.23 + 503) - 0.5) * 440;
+      const trail = distanceToTrail(x, z);
+      if (trail < 3.2 || trail > 46 || isInsideStiltedDeckFootprint(x, z)) continue;
+      if (x >= -58 && x <= -20 && z >= 14 && z <= 45) continue;
+      // Plants gather in patches
+      if (fbm2D(x * 0.045, z * 0.045, 2) < seededHash(i * 2.9) * 0.62) continue;
+      const y = sampleGroundHeight(x, z);
+      const { normalY, dhdx, dhdz } = sampleGroundGradient(x, z);
+      if (y < 88 || normalY < 0.82) continue;
+      const isBush = i % 3 === 0;
+      dummy.position.set(x, y - (isBush ? 0.1 : 0.03), z);
+      dummy.rotation.set(Math.atan(dhdz) * 0.8, seededHash(i * 17.7) * Math.PI * 2, -Math.atan(dhdx) * 0.8);
+      dummy.scale.setScalar(isBush ? 0.8 + seededHash(i * 3.31) * 0.9 : 0.85 + seededHash(i * 3.31) * 0.5);
+      dummy.updateMatrix();
+      (isBush ? roseMyrtleMatrices : daisyMatrices).push(dummy.matrix.clone());
     }
 
     const pinkTuftGeo = buildPinkGrassTuftGeometry();
@@ -1100,23 +1005,21 @@ export function HighlandFoliageAndProps() {
       return dummy.matrix.clone();
     });
 
-    const rawFallbackRock = new THREE.DodecahedronGeometry(0.24, 0);
-    const fallbackMossRockGeo = colorizeGeometry(rawFallbackRock, '#5B6E54', '#364035');
-    rawFallbackRock.dispose();
     const langbiangGeo = buildLangbiangVistaGeometry();
     const gacCheGeo = buildGacChePavilionGeometry();
 
     return {
-      fallbackMossRockGeo,
       fernSectors: bucketMatricesBySector(fernMatrices),
       shrubSectors: bucketMatricesBySector(shrubMatrices),
-      mossRockSectors: bucketMatricesBySector(mossRockMatrices),
       teaGeo,
       teaSectors: bucketMatricesBySector(teaMatrices),
-      daQuyGeo,
-      daQuySectors: bucketMatricesBySector(daQuyMatrices),
-      hydrangeaGeo,
-      hydrangeaSectors: bucketMatricesBySector(hydrangeaMatrices),
+      groundPlants: [
+        ...spreadVariants('DaQuy', daQuyGeos, daQuyMatrices, 130),
+        ...spreadVariants('Hydrangea', hydrangeaGeos, hydrangeaMatrices, 110),
+        ...spreadVariants('HoaSim', [roseMyrtleGeo], roseMyrtleMatrices, 110),
+        ...spreadVariants('Daisies', [daisyGeo], daisyMatrices, 60),
+      ],
+      mossRocks: spreadVariants('MossRocks', mossRockGeos, mossRockMatrices, 170),
       pinkTuftGeo,
       pinkTuftSectors: bucketMatricesBySector(pinkTuftMatrices),
       greenhouseGeo,
@@ -1223,7 +1126,7 @@ export function HighlandFoliageAndProps() {
             vec3 fOrigin = vec3(0.0);
             mat4 fWorld = modelMatrix;
           #endif
-          float stemFlex = clamp(transformed.y / 0.72, 0.0, 1.1);
+          float stemFlex = clamp(transformed.y / 0.8, 0.0, 1.5);
           float breeze = sin(uTime * 2.3 + fOrigin.x * 0.31 + fOrigin.z * 0.27) * 0.055 * uWindStrength * stemFlex * stemFlex;
           transformed.x -= breeze;
           transformed.z += breeze * 0.45;
@@ -1235,6 +1138,11 @@ export function HighlandFoliageAndProps() {
           '#include <common>',
           `#include <common>\nuniform vec3 uSunDir;\nuniform vec3 uSunColor;\nuniform float uSunIntensity;\nvarying vec3 vFlowerWorldPos;`
         )
+        // Petals and leaves are thin: both sides get the same light
+        .replace(
+          '#include <normal_fragment_begin>',
+          'vec3 normal = normalize(vNormal);\nvec3 nonPerturbedNormal = normal;'
+        )
         .replace(
           '#include <emissivemap_fragment>',
           /* glsl */ `
@@ -1245,7 +1153,9 @@ export function HighlandFoliageAndProps() {
           `
         );
     };
-    wildflowerMat.customProgramCacheKey = () => 'dalat-wildflower-sss-v2';
+    wildflowerMat.customProgramCacheKey = () => 'dalat-wildflower-v3';
+
+    const rockMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.93, metalness: 0 });
 
     const pinkTuftMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
@@ -1466,6 +1376,7 @@ export function HighlandFoliageAndProps() {
       teaMat,
       wildflowerMat,
       pinkTuftMat,
+      rockMat,
       greenhouseMat,
       woodPropMat,
       lanternBulbMat,
@@ -1494,10 +1405,8 @@ export function HighlandFoliageAndProps() {
 
   useEffect(() => {
     return () => {
-      assets.fallbackMossRockGeo.dispose();
       assets.teaGeo.dispose();
-      assets.daQuyGeo.dispose();
-      assets.hydrangeaGeo.dispose();
+      for (const plant of [...assets.groundPlants, ...assets.mossRocks]) plant.geometry.dispose();
       assets.pinkTuftGeo.dispose();
       assets.greenhouseGeo.dispose();
       assets.stepGeo.dispose();
@@ -1511,6 +1420,7 @@ export function HighlandFoliageAndProps() {
       materials.teaMat.dispose();
       materials.wildflowerMat.dispose();
       materials.pinkTuftMat.dispose();
+      materials.rockMat.dispose();
       materials.greenhouseMat.dispose();
       materials.woodPropMat.dispose();
       materials.lanternBulbMat.dispose();
@@ -1585,13 +1495,16 @@ export function HighlandFoliageAndProps() {
           />
         </>
       )}
-      <SectoredInstancedGroup
-        name="MossRocks"
-        sectors={assets.mossRockSectors}
-        geometry={realBundle ? realBundle.mossRockGeo : assets.fallbackMossRockGeo}
-        material={materials.wildflowerMat}
-        receiveShadow
-      />
+      {assets.mossRocks.map((rock) => (
+        <SectoredInstancedGroup
+          key={rock.name}
+          {...rock}
+          material={materials.rockMat}
+          castShadow
+          receiveShadow
+          shadowCullRadius={60}
+        />
+      ))}
 
       {/* Cầu Đất Contour Tea Rows (4x4 frustum-culled sectors, steep cliff bushes filtered) */}
       <SectoredInstancedGroup
@@ -1603,20 +1516,9 @@ export function HighlandFoliageAndProps() {
       />
 
       {/* Seasonal Highland Wildflowers: Hoa Dã Quỳ, Cẩm Tú Cầu & Cỏ Tuyết / Cỏ Hồng (4x4 sectors) */}
-      <SectoredInstancedGroup
-        name="DaQuyClusters"
-        sectors={assets.daQuySectors}
-        geometry={assets.daQuyGeo}
-        material={materials.wildflowerMat}
-        receiveShadow
-      />
-      <SectoredInstancedGroup
-        name="HydrangeaClusters"
-        sectors={assets.hydrangeaSectors}
-        geometry={assets.hydrangeaGeo}
-        material={materials.wildflowerMat}
-        receiveShadow
-      />
+      {assets.groundPlants.map((plant) => (
+        <SectoredInstancedGroup key={plant.name} {...plant} material={materials.wildflowerMat} receiveShadow />
+      ))}
       <SectoredInstancedGroup
         name="PinkGrassTufts"
         sectors={assets.pinkTuftSectors}

@@ -321,7 +321,7 @@ export function DaLatWorldTerrain() {
 
           // Trail: worn pale clay in the middle, darker damp soil towards the edges
           vec3 clay = mix(baseGround, basaltTex, 0.62 * nearFade);
-          clay = mix(vec3(dot(clay, vec3(0.3, 0.59, 0.11))) * vec3(1.34, 0.98, 0.74), clay, 0.52);
+          clay = mix(vec3(dot(clay, vec3(0.3, 0.59, 0.11))) * vec3(1.22, 1.0, 0.78), clay, 0.36);
           clay *= mix(0.72, 1.24, smoothstep(0.35, 1.0, trailW) * (0.55 + 0.45 * puddles) + 0.12 * micro);
           diffuseColor.rgb = mix(diffuseColor.rgb, clay, trailW * (1.0 - bankW * 0.5));
 
