@@ -27,6 +27,7 @@ import {
   resolveBaseGlbForCoat,
   SHARED_VCOLOR_MAT,
 } from '../gameplay/WardrobeAssets3D';
+import { studioThumbnailCache } from './studioThumbnailCache';
 
 const THUMB_PX = 128;
 const DEFAULT_REF_GLB = '/assets/models/hiker_f_adventurer.glb?v=rpm2';
@@ -45,7 +46,6 @@ interface StudioPosedRig {
   };
 }
 
-const dataUrlCache = new Map<string, string>();
 const inflightJobs = new Map<string, Promise<string>>();
 const studioRigCache = new Map<string, Promise<StudioPosedRig | null>>();
 
@@ -343,12 +343,12 @@ async function flushQueueBatch(): Promise<void> {
   const batch = jobQueue.splice(0, 1);
   for (const item of batch) {
     try {
-      const hit = dataUrlCache.get(item.key);
+      const hit = studioThumbnailCache.get(item.key);
       if (hit) {
         item.resolve(hit);
       } else {
         const url = await item.task();
-        if (url) dataUrlCache.set(item.key, url);
+        if (url) studioThumbnailCache.set(item.key, url);
         item.resolve(url);
       }
     } catch {
@@ -366,7 +366,7 @@ async function flushQueueBatch(): Promise<void> {
 }
 
 function enqueueThumbnailJob(key: string, task: RenderJobTask): Promise<string> {
-  const cached = dataUrlCache.get(key);
+  const cached = studioThumbnailCache.get(key);
   if (cached) return Promise.resolve(cached);
 
   const existing = inflightJobs.get(key);
@@ -379,10 +379,6 @@ function enqueueThumbnailJob(key: string, task: RenderJobTask): Promise<string> 
   });
   inflightJobs.set(key, p);
   return p;
-}
-
-export function getCachedStudioThumbnail(key: string): string | undefined {
-  return dataUrlCache.get(key);
 }
 
 export function renderCoatStudioThumbnail(
@@ -721,7 +717,7 @@ export function prewarmHudPropThumbnails(): void {
   const ids: HeldItemId[] = ['soy_milk', 'phin_coffee', 'lantern', 'guitar'];
   ids.forEach((id, idx) => {
     setTimeout(() => {
-      if (!dataUrlCache.has(`prop|${id}`)) {
+      if (!studioThumbnailCache.has(`prop|${id}`)) {
         void renderHeldPropStudioThumbnail(id);
       }
     }, 50 + idx * 32);

@@ -12,6 +12,7 @@ import {
   SHARED_BENCHES,
   TRAIL_SEGMENTS,
 } from '@dalat/protocol';
+import { finishLoadStep } from '../loading/loadProgress';
 import { useGameStore } from '../store/gameStore';
 import {
   getDeterministicPinesAndLanterns,
@@ -181,8 +182,8 @@ function loadRealFoliageGlbBundle(): Promise<RealFoliageGlbBundle | null> {
 
       const [pinesGltf, benchGltf, botGltf, rocksGltf] = await Promise.all([
         loader.loadAsync('/assets/models/highland_pines.glb'),
-        loader.loadAsync('/assets/models/ph_wooden_bench.glb'),
-        loader.loadAsync('/assets/models/ph_botanicals.glb'),
+        loader.loadAsync('/assets/models/ph_wooden_bench.glb?v=webp1'),
+        loader.loadAsync('/assets/models/ph_botanicals.glb?v=webp1'),
         loader.loadAsync('/assets/models/highland_rocks_and_clouds.glb'),
       ]);
 
@@ -268,9 +269,7 @@ function loadRealFoliageGlbBundle(): Promise<RealFoliageGlbBundle | null> {
   return realFoliageBundlePromise;
 }
 
-if (typeof window !== 'undefined') {
-  void loadRealFoliageGlbBundle();
-}
+void loadRealFoliageGlbBundle().then(() => finishLoadStep('foliage'));
 
 function buildPinusKesiyaFallbackGeometries(): {
   trunkGeo: THREE.BufferGeometry;

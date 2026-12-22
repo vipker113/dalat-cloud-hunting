@@ -1378,3 +1378,18 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     })),
   setLastJamNote: (lastJamNote) => set({ lastJamNote }),
 }));
+
+/** Resolves once the first complete view of the world is on screen; use it to hold back secondary downloads */
+export function whenSceneReady(): Promise<void> {
+  return new Promise((resolve) => {
+    if (useGameStore.getState().sceneReady) {
+      resolve();
+      return;
+    }
+    const unsubscribe = useGameStore.subscribe((s) => {
+      if (!s.sceneReady) return;
+      unsubscribe();
+      resolve();
+    });
+  });
+}

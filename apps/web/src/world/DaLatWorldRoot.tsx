@@ -1,6 +1,5 @@
 import { useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
-import * as THREE from 'three';
 import { computeWorldAtmosphere } from '@dalat/protocol';
 import { CloudSeaSystem } from '../environment/CloudSeaSystem';
 import { SkyAndLighting } from '../environment/SkyAndLighting';
@@ -11,17 +10,17 @@ import { DaLatWorldTerrain } from './DaLatWorldTerrain';
 import { HighlandFoliageAndProps } from './HighlandFoliageAndProps';
 import { HighlandMeadowGrass } from './HighlandMeadowGrass';
 import { HeroLandmarks } from './HeroLandmarks';
-import { worldColliderRegistry } from './colliderRegistry';
 import { sceneRenderStats } from './sceneRenderStats';
 
 const TIER_ORDER: readonly QualityTier[] = ['mobile', 'medium', 'high'];
 const LOW_FPS = 48;
 const VERY_LOW_FPS = 24;
+/** Grace period after the world appears */
+const INITIAL_COOLDOWN_SEC = 4;
 
 function AdaptiveQualityAndAtmosphereGovernor() {
-  const { gl, scene } = useThree();
+  const { gl } = useThree();
 
-  const precompiledShadersRef = useRef(false);
   const atmoAccumSecRef = useRef(0);
   const pendingUiDtSecRef = useRef(0);
   const perfFramesRef = useRef(0);
@@ -30,62 +29,13 @@ function AdaptiveQualityAndAtmosphereGovernor() {
   );
   const lowFpsStreakRef = useRef(0);
   const highFpsStreakRef = useRef(0);
-  const tierCooldownSecRef = useRef(4.0); // Grace warmup after initial shader compile
+  const tierCooldownSecRef = useRef(INITIAL_COOLDOWN_SEC);
   // Highest tier auto-quality may use: the tier the device started on, lowered whenever a tier proves too slow.
   // The first switch to a tier compiles its shaders and can freeze the game for seconds, so never climb past this.
   const autoTierCeilingRef = useRef(TIER_ORDER.indexOf(useGameStore.getState().qualityTier));
 
   useFrame((_, rawDt) => {
     const dt = Math.min(rawDt, 0.1);
-
-    // 0. One-time offscreen Metal/ANGLE PSO & shadow pre-warm on Landing once world BVH & hero GLBs mount.
-    // On macOS Metal/ANGLE, pipeline state objects (PSOs) compile on the first actual draw call of each
-    // material rather than gl.compile(), so rendering 1 wide offscreen 64x64 frame eliminates the ~350ms entry hitch!
-    if (
-      !precompiledShadersRef.current &&
-      !useGameStore.getState().hasEnteredWorld &&
-      tierCooldownSecRef.current <= 3.4 &&
-      worldColliderRegistry.getCollider() &&
-      gl.info.memory.geometries >= 75
-    ) {
-      precompiledShadersRef.current = true;
-      const savedCulled: Array<{ obj: THREE.Object3D; culled: boolean }> = [];
-      const prevRt = gl.getRenderTarget();
-      const warmDepthTex = new THREE.DepthTexture(64, 64);
-      warmDepthTex.type = THREE.UnsignedIntType;
-      warmDepthTex.format = THREE.DepthFormat;
-      const warmRt = new THREE.WebGLRenderTarget(64, 64, {
-        type: THREE.HalfFloatType,
-        colorSpace: THREE.LinearSRGBColorSpace,
-        depthBuffer: true,
-        stencilBuffer: false,
-        depthTexture: warmDepthTex,
-      });
-      const warmCam = new THREE.PerspectiveCamera(135, 1, 0.25, 2600);
-      warmCam.layers.enableAll();
-      warmCam.position.set(-30.8, 142.0, 32.5);
-      warmCam.lookAt(85, 150, -65);
-      warmCam.updateMatrixWorld(true);
-      try {
-        scene.traverse((obj) => {
-          if ((obj as THREE.Mesh).isMesh && obj.frustumCulled) {
-            savedCulled.push({ obj, culled: obj.frustumCulled });
-            obj.frustumCulled = false;
-          }
-        });
-        gl.setRenderTarget(warmRt);
-        gl.render(scene, warmCam);
-      } catch {
-        // Ignore non-fatal warmup errors
-      } finally {
-        for (let i = 0; i < savedCulled.length; i++) {
-          savedCulled[i].obj.frustumCulled = savedCulled[i].culled;
-        }
-        gl.setRenderTarget(prevRt);
-        warmDepthTex.dispose();
-        warmRt.dispose();
-      }
-    }
 
     // 1. Update 3D atmosphere continuously in-place at 4 Hz, and only notify Zustand/React HUD
     // when UI-visible fields (clock minute, weather, integer temp, warmth second, expired bubble) actually change!
@@ -141,6 +91,8 @@ function AdaptiveQualityAndAtmosphereGovernor() {
 
     // 2. AdaptiveQualityGovernor & 1.0s perfMetrics reporter (reads real 3D scene drawCalls/triangles)
     perfFramesRef.current += 1;
+    // Loading stalls say nothing about how fast the world renders
+    if (!useGameStore.getState().sceneReady) tierCooldownSecRef.current = INITIAL_COOLDOWN_SEC;
     if (tierCooldownSecRef.current > 0) {
       tierCooldownSecRef.current = Math.max(0, tierCooldownSecRef.current - dt);
     }
@@ -212,18 +164,28 @@ function AdaptiveQualityAndAtmosphereGovernor() {
   return null;
 }
 
-export function DaLatWorldRoot() {
+/** Mount order matters: frame callbacks run in this order, and post-processing must own drawing from the start */
+const WORLD_PARTS = [
+  CinematicPostProcessing,
+  AdaptiveQualityAndAtmosphereGovernor,
+  SkyAndLighting,
+  DaLatWorldTerrain,
+  HighlandMeadowGrass,
+  HighlandFoliageAndProps,
+  HeroLandmarks,
+  HighlandAtmosphereParticles,
+  CloudSeaSystem,
+];
+
+export const WORLD_PART_COUNT = WORLD_PARTS.length;
+
+/** `mountedParts` lets the caller spread the expensive first mount over several frames */
+export function DaLatWorldRoot({ mountedParts }: { mountedParts: number }) {
   return (
     <group name="DaLatWorldRoot">
-      <AdaptiveQualityAndAtmosphereGovernor />
-      <SkyAndLighting />
-      <DaLatWorldTerrain />
-      <HighlandMeadowGrass />
-      <HighlandFoliageAndProps />
-      <HeroLandmarks />
-      <HighlandAtmosphereParticles />
-      <CloudSeaSystem />
-      <CinematicPostProcessing />
+      {WORLD_PARTS.slice(0, mountedParts).map((Part) => (
+        <Part key={WORLD_PARTS.indexOf(Part)} />
+      ))}
     </group>
   );
 }

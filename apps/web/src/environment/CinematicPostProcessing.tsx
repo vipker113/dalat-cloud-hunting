@@ -9,6 +9,7 @@ import { Pass, FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js'
 import { FXAAShader } from 'three/examples/jsm/shaders/FXAAShader.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { useGameStore } from '../store/gameStore';
+import { renderGate } from '../world/renderGate';
 import { sceneRenderStats } from '../world/sceneRenderStats';
 import {
   VOLUMETRIC_CLOUD_PASS_FRAG,
@@ -555,6 +556,16 @@ export function CinematicPostProcessing() {
       fxaaPass,
     };
 
+    renderGate.listPostMaterials = () => [
+      cloudPass.material,
+      atmoPass.material,
+      bloomPass.materialHighPassFilter,
+      ...bloomPass.separableBlurMaterials,
+      bloomPass.compositeMaterial,
+      outputPass.material,
+      fxaaPass.material,
+    ];
+
     activeComposerRenderFn = (overrideCam?: THREE.Camera) => {
       const camToUse = overrideCam ?? camera;
       syncForegroundParticleLayer(scene, FG_PARTICLE_LAYER);
@@ -569,6 +580,7 @@ export function CinematicPostProcessing() {
     };
 
     return () => {
+      renderGate.listPostMaterials = () => [];
       activeComposerRenderFn = null;
       pipelineRef.current = null;
       syncForegroundParticleLayer(scene, 0);
@@ -604,6 +616,7 @@ export function CinematicPostProcessing() {
 
   // Priority = 1 hands final frame presentation to EffectComposer (falls back to gl.render on Mobile)
   useFrame(({ clock }, dt) => {
+    if (!renderGate.open) return;
     const pipe = pipelineRef.current;
     if (!pipe) {
       gl.render(scene, camera);

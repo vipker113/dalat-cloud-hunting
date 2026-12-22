@@ -7,7 +7,8 @@ from mathutils import Vector, Matrix
 PBR_DIR = "/Users/admin/.gemini/antigravity/brain/b225db1c-7975-469e-88d4-556d97d63d29/scratch/raw_assets/polyhaven_pbr"
 LANTERN_GLTF = "/Users/admin/.gemini/antigravity/brain/b225db1c-7975-469e-88d4-556d97d63d29/scratch/raw_assets/polyhaven/wooden_lantern_01/wooden_lantern_01.gltf"
 RAW_GLB_DIR = "/Users/admin/blender/dalat_cloud_hunting/assets_src/raw_glb"
-OUT_GLB_DIR = "/Users/admin/blender/dalat_cloud_hunting/apps/web/public/assets/models"
+# Packed for the web by tools/asset-pipeline/packWebModels.ts
+OUT_GLB_DIR = "/Users/admin/blender/dalat_cloud_hunting/assets_src/web_glb"
 TMP_DIR = "/Users/admin/.gemini/antigravity/brain/b225db1c-7975-469e-88d4-556d97d63d29/scratch/pbr_baked"
 
 os.makedirs(TMP_DIR, exist_ok=True)

@@ -16,46 +16,60 @@ import {
   NeckwearId,
   PlayerOutfit,
 } from '@dalat/protocol';
-import {
-  getCachedStudioThumbnail,
-  prewarmHudPropThumbnails,
-  renderBagStudioThumbnail,
-  renderCoatStudioThumbnail,
-  renderEyewearStudioThumbnail,
-  renderHeadwearStudioThumbnail,
-  renderHeldPropStudioThumbnail,
-  renderNeckwearStudioThumbnail,
-} from './StudioThumbnailRenderer';
+import { retryImport } from '../loading/lazyWithRetry';
+import { useGameStore } from '../store/gameStore';
+import { studioThumbnailCache } from './studioThumbnailCache';
 import { UI_COLORS } from './uiStyles';
+
+type StudioRenderer = typeof import('./StudioThumbnailRenderer');
+
+let studioPromise: Promise<StudioRenderer> | null = null;
+
+function loadStudio(): Promise<StudioRenderer> {
+  studioPromise ??= retryImport(() => import('./StudioThumbnailRenderer')).catch((err) => {
+    studioPromise = null;
+    throw err;
+  });
+  return studioPromise;
+}
 
 function useStudioThumb(
   key: string,
-  producer: () => { key: string; promise: Promise<string> },
+  producer: (studio: StudioRenderer) => { key: string; promise: Promise<string> },
   deps: React.DependencyList
 ): string {
-  const [url, setUrl] = useState<string>(() => getCachedStudioThumbnail(key) || '');
+  // Rendering icons competes with the world for the GPU, so wait until the scene is up
+  const sceneReady = useGameStore((s) => s.sceneReady);
+  const [url, setUrl] = useState<string>(() => studioThumbnailCache.get(key) || '');
 
   useEffect(() => {
     let alive = true;
-    const cached = getCachedStudioThumbnail(key);
+    const cached = studioThumbnailCache.get(key);
     if (cached) {
       setUrl(cached);
       return;
     }
-    const { promise } = producer();
-    void promise.then((res) => {
-      if (alive && res) setUrl(res);
-    });
+    if (!sceneReady) return;
+    loadStudio()
+      .then((studio) => (alive ? producer(studio).promise : ''))
+      .then((res) => {
+        if (alive && res) setUrl(res);
+      })
+      .catch((err) => console.warn('[Studio] Could not render a thumbnail', err));
     return () => {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, deps);
+  }, [...deps, sceneReady]);
 
-  return getCachedStudioThumbnail(key) || url;
+  return studioThumbnailCache.get(key) || url;
 }
 
-export { prewarmHudPropThumbnails };
+export function prewarmHudPropThumbnails(): void {
+  loadStudio()
+    .then((studio) => studio.prewarmHudPropThumbnails())
+    .catch(() => {});
+}
 
 function StudioImageFrame(props: { src: string; size: number; alt?: string }) {
   const { src, size, alt = '' } = props;
@@ -143,7 +157,7 @@ export function CoatThumbnail(props: {
   const key = `coat|${styleId}|${coatColor}|${scarfColor}`;
   const src = useStudioThumb(
     key,
-    () => renderCoatStudioThumbnail(styleId, coatColor, scarfColor),
+    (studio) => studio.renderCoatStudioThumbnail(styleId, coatColor, scarfColor),
     [styleId, coatColor, scarfColor]
   );
   return <StudioImageFrame src={src} size={size} />;
@@ -170,7 +184,7 @@ export function HeadwearThumbnail(props: {
   const key = `head|${effId}|${rigKey}|${coatColor}|${scarfColor}|${hairColor}`;
   const src = useStudioThumb(
     key,
-    () => renderHeadwearStudioThumbnail(headwearId, coatColor, scarfColor, hairColor, gender),
+    (studio) => studio.renderHeadwearStudioThumbnail(headwearId, coatColor, scarfColor, hairColor, gender),
     [headwearId, coatColor, scarfColor, hairColor, gender]
   );
   return <StudioImageFrame src={src} size={size} />;
@@ -185,7 +199,7 @@ export function NeckwearThumbnail(props: {
   const key = neckwearId === 'none' ? 'neck|none' : `neck|${neckwearId}|${scarfColor}`;
   const src = useStudioThumb(
     key,
-    () => renderNeckwearStudioThumbnail(neckwearId, scarfColor),
+    (studio) => studio.renderNeckwearStudioThumbnail(neckwearId, scarfColor),
     [neckwearId, scarfColor]
   );
   if (neckwearId === 'none') return <MinimalNoneBadge size={size} />;
@@ -195,7 +209,7 @@ export function NeckwearThumbnail(props: {
 export function EyewearThumbnail(props: { eyewearId: EyewearId; size?: number }) {
   const { eyewearId, size = 54 } = props;
   const key = eyewearId === 'none' ? 'eye|none' : `eye|${eyewearId}`;
-  const src = useStudioThumb(key, () => renderEyewearStudioThumbnail(eyewearId), [eyewearId]);
+  const src = useStudioThumb(key, (studio) => studio.renderEyewearStudioThumbnail(eyewearId), [eyewearId]);
   if (eyewearId === 'none') return <MinimalNoneBadge size={size} />;
   return <StudioImageFrame src={src} size={size} />;
 }
@@ -210,7 +224,7 @@ export function BagThumbnail(props: {
   const key = bagId === 'none' ? 'bag|none' : `bag|${bagId}|${coatColor}|${scarfColor}`;
   const src = useStudioThumb(
     key,
-    () => renderBagStudioThumbnail(bagId, coatColor, scarfColor),
+    (studio) => studio.renderBagStudioThumbnail(bagId, coatColor, scarfColor),
     [bagId, coatColor, scarfColor]
   );
   if (bagId === 'none') return <MinimalNoneBadge size={size} />;
@@ -220,7 +234,7 @@ export function BagThumbnail(props: {
 export function HeldPropThumbnail(props: { itemId: HeldItemId; size?: number }) {
   const { itemId, size = 50 } = props;
   const key = itemId === 'none' ? 'prop|none' : `prop|${itemId}`;
-  const src = useStudioThumb(key, () => renderHeldPropStudioThumbnail(itemId), [itemId]);
+  const src = useStudioThumb(key, (studio) => studio.renderHeldPropStudioThumbnail(itemId), [itemId]);
   if (itemId === 'none') return <MinimalNoneBadge size={size} />;
   return <StudioImageFrame src={src} size={size} />;
 }

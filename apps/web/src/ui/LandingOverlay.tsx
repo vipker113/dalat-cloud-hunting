@@ -53,6 +53,7 @@ export function LandingOverlay({ net: propNet }: { net?: IMultiplayerController 
 
   const displayName = useGameStore((s) => s.displayName);
   const outfit = useGameStore((s) => s.outfit);
+  const sceneReady = useGameStore((s) => s.sceneReady);
   const heldItem = useGameStore((s) => s.heldItem);
   const timeLabel = useGameStore((s) => s.atmosphere.timeLabel);
   const tempLabel = useGameStore((s) => s.atmosphere.temperatureC.toFixed(1));
@@ -96,8 +97,8 @@ export function LandingOverlay({ net: propNet }: { net?: IMultiplayerController 
   }, [displayName]);
 
   useEffect(() => {
-    prewarmHudPropThumbnails();
-  }, []);
+    if (sceneReady) prewarmHudPropThumbnails();
+  }, [sceneReady]);
 
   const effGender: AvatarGender = resolveEffectiveGender(outfit);
   const genderCoats = getCoatsForGender(effGender);

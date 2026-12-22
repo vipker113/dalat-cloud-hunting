@@ -1,8 +1,9 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import { precompress } from './precompressPlugin';
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), precompress()],
   optimizeDeps: {
     exclude: ['@dalat/protocol'],
   },
@@ -15,10 +16,15 @@ export default defineConfig({
     chunkSizeWarningLimit: 900,
     rollupOptions: {
       output: {
-        manualChunks: {
-          'three-core': ['three', 'three-mesh-bvh', 'meshoptimizer'],
-          'r3f-drei': ['@react-three/fiber', '@react-three/drei'],
-          'multiplayer': ['@colyseus/sdk', 'zustand'],
+        // The landing screen must not pull in three.js: keep React, the 3D stack and the network client apart
+        manualChunks(id) {
+          if (id.includes('vite/preload-helper')) return 'react';
+          if (!id.includes('node_modules')) return undefined;
+          if (/node_modules\/(react|react-dom|scheduler|lucide-react)\//.test(id)) return 'react';
+          if (/node_modules\/(three\/examples)\//.test(id)) return undefined;
+          if (/node_modules\/(three|three-mesh-bvh|meshoptimizer)\//.test(id)) return 'three-core';
+          if (/node_modules\/(@colyseus|zustand)\//.test(id)) return 'multiplayer';
+          return undefined;
         },
       },
     },

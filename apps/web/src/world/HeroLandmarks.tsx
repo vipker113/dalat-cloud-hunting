@@ -5,6 +5,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { MeshoptDecoder } from 'meshoptimizer';
 import { sampleGroundHeight } from '@dalat/protocol';
+import { finishLoadStep } from '../loading/loadProgress';
 import { useGameStore } from '../store/gameStore';
 
 function clamp(v: number, min: number, max: number): number {
@@ -41,6 +42,10 @@ function getConfiguredGltfLoader(): Promise<GLTFLoader> {
   }
   return sharedLoaderPromise;
 }
+
+const CAFE_AND_BRIDGE_URL = '/assets/models/hero_cafe_mo_suong_cau_go_bridge.glb';
+const LONELY_PINE_URL = '/assets/models/lonely_pine_hero.glb';
+const CAMPFIRE_URL = '/assets/models/campfire_stage.glb?v=webp1';
 
 async function fetchGlbMaster(url: string): Promise<THREE.Group | null> {
   const existing = glbMasterCache.get(url);
@@ -81,12 +86,21 @@ async function fetchGlbMaster(url: string): Promise<THREE.Group | null> {
   return task;
 }
 
+// Start downloading while the terrain is still on its way
+void Promise.all([fetchGlbMaster(CAFE_AND_BRIDGE_URL), fetchGlbMaster(CAMPFIRE_URL)]).then(() =>
+  finishLoadStep('landmarks')
+);
+
 /**
  * Lightweight, crash-proof async GLB + Meshopt hook.
  * Never throws or suspends; retries gently if an asset is mid-export and swaps from architectural fallback seamlessly.
  */
-function useSafeGlbClone(url: string, enableShadow = true): THREE.Group | null {
-  const [clonedScene, setClonedScene] = useState<THREE.Group | null>(null);
+function useSafeGlbClone(
+  url: string,
+  enableShadow = true,
+  nodeName?: string
+): THREE.Object3D | null {
+  const [clonedScene, setClonedScene] = useState<THREE.Object3D | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -94,8 +108,9 @@ function useSafeGlbClone(url: string, enableShadow = true): THREE.Group | null {
     let attempts = 0;
 
     const attemptLoad = async () => {
-      const master = await fetchGlbMaster(url);
+      const scene = await fetchGlbMaster(url);
       if (cancelled) return;
+      const master = nodeName ? scene?.getObjectByName(nodeName) : scene;
       if (master) {
         const clone = master.clone(true);
         clone.traverse((child) => {
@@ -117,7 +132,7 @@ function useSafeGlbClone(url: string, enableShadow = true): THREE.Group | null {
       cancelled = true;
       if (retryTimer) clearTimeout(retryTimer);
     };
-  }, [url, enableShadow]);
+  }, [url, enableShadow, nodeName]);
 
   return clonedScene;
 }
@@ -281,10 +296,10 @@ function SingleWindTurbine({ position, yaw, phase, castShadow, beaconMaterial }:
 }
 
 export function HeroLandmarks() {
-  const cafeScene = useSafeGlbClone('/assets/models/cafe_mo_suong.glb?v=gfx3');
-  const cauGoScene = useSafeGlbClone('/assets/models/cau_go_bridge.glb?v=gfx3');
-  const lonelyPineScene = useSafeGlbClone('/assets/models/lonely_pine_hero.glb');
-  const campfireScene = useSafeGlbClone('/assets/models/campfire_stage.glb');
+  const cafeScene = useSafeGlbClone(CAFE_AND_BRIDGE_URL, true, 'CafeMoSuong');
+  const cauGoScene = useSafeGlbClone(CAFE_AND_BRIDGE_URL, true, 'CauGoSanMay');
+  const lonelyPineScene = useSafeGlbClone(LONELY_PINE_URL);
+  const campfireScene = useSafeGlbClone(CAMPFIRE_URL);
 
   const campfireLightRef = useRef<THREE.PointLight>(null);
   const cafeWarmLightRef = useRef<THREE.PointLight>(null);

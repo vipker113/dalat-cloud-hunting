@@ -1,24 +1,15 @@
 import { useEffect, useState } from 'react';
+import { useLoadProgress } from '../loading/loadProgress';
 import { useGameStore } from '../store/gameStore';
 import { UI_COLORS, UI_FONTS } from './uiStyles';
 
 /**
- * Soft Highland Mist Curtain that veils initial WebGL shader compilation / asset pop-in,
- * then parts smoothly into the live Cầu Đất cloud sea as soon as the 3D scene renders.
+ * Highland mist covering the 3D view (but not the landing form) until the scene has everything it needs.
  */
 export function MistLoadingVeil() {
   const sceneReady = useGameStore((s) => s.sceneReady);
-  const markSceneReady = useGameStore((s) => s.markSceneReady);
+  const { percent, failed } = useLoadProgress();
   const [unmounted, setUnmounted] = useState(false);
-
-  // Safety fallback so slow headless GPUs never stall the veil past 780ms
-  useEffect(() => {
-    if (sceneReady) return;
-    const safety = window.setTimeout(() => {
-      markSceneReady();
-    }, 780);
-    return () => window.clearTimeout(safety);
-  }, [sceneReady, markSceneReady]);
 
   useEffect(() => {
     if (!sceneReady) return;
@@ -32,7 +23,6 @@ export function MistLoadingVeil() {
 
   return (
     <div
-      aria-hidden="true"
       className="dalat-full-viewport"
       style={{
         position: 'fixed',
@@ -40,8 +30,9 @@ export function MistLoadingVeil() {
         left: 0,
         right: 0,
         height: 'var(--dl-vh, 100vh)',
-        zIndex: 90,
-        pointerEvents: 'none',
+        // Above the HUD, below the landing form so players can pick a name and outfit meanwhile
+        zIndex: 50,
+        pointerEvents: failed ? 'auto' : 'none',
         opacity: sceneReady ? 0 : 1,
         transition: 'opacity 480ms cubic-bezier(0.22, 1, 0.36, 1)',
         background:
@@ -68,18 +59,53 @@ export function MistLoadingVeil() {
           animation: 'dalatMistBreath 2.4s ease-in-out infinite',
         }}
       >
-        ☁️ Sương sớm Cầu Đất đang tan…
+        {failed ? 'Chưa tải được đồi mây' : '☁️ Sương sớm Cầu Đất đang tan…'}
       </div>
-      <div
-        style={{
-          fontSize: '12.5px',
-          color: UI_COLORS.warmAmber,
-          letterSpacing: '0.08em',
-          textTransform: 'uppercase',
-        }}
-      >
-        Đồi Chè 1.650m • Đà Lạt
-      </div>
+      {failed ? (
+        <button
+          type="button"
+          className="dalat-glass-btn"
+          onClick={() => window.location.reload()}
+          style={{
+            minHeight: '40px',
+            padding: '9px 18px',
+            borderRadius: '12px',
+            border: `1px solid ${UI_COLORS.border}`,
+            background: 'rgba(243, 195, 130, 0.16)',
+            color: UI_COLORS.warmAmber,
+            fontSize: '14px',
+            fontWeight: 600,
+          }}
+        >
+          Tải lại trang
+        </button>
+      ) : (
+        <div
+          role="progressbar"
+          aria-label="Đang tải thế giới"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={percent}
+          style={{
+            width: 'min(240px, 60vw)',
+            height: '4px',
+            borderRadius: '2px',
+            background: 'rgba(243, 195, 130, 0.18)',
+            overflow: 'hidden',
+          }}
+        >
+          <div
+            style={{
+              width: '100%',
+              height: '100%',
+              background: UI_COLORS.warmAmber,
+              transform: `scaleX(${percent / 100})`,
+              transformOrigin: 'left',
+              transition: 'transform 320ms ease-out',
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 }

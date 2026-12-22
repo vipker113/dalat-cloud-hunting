@@ -11,6 +11,7 @@ import {
 import { normalizeRoomCode, ROOM_CODE_REGEX, WORLD_CONSTANTS } from '@dalat/protocol';
 import { activeCloudRooms, CloudHuntingRoom } from './CloudHuntingRoom';
 import { worldPersistence } from './persistence';
+import { choosePrecompressed } from './precompressed';
 import type { CloudRoomMetadata } from './schema';
 import { handleTelemetryIngestRequest } from './telemetry';
 
@@ -403,17 +404,19 @@ async function serveStaticWebAsset(req: Request): Promise<Response> {
     return new Response('Not Found', { status: 404 });
   }
 
-  const file = Bun.file(targetPath);
+  const variant = choosePrecompressed(targetPath, req.headers.get('accept-encoding'));
   const headers: Record<string, string> = {
-    'Content-Type': file.type || 'application/octet-stream',
+    'Content-Type': Bun.file(targetPath).type || 'application/octet-stream',
     'Cache-Control': isImmutableAsset
       ? 'public, max-age=31536000, immutable'
       : targetPath.endsWith('index.html')
         ? 'no-cache'
         : 'public, max-age=3600',
+    ...(variant.varies ? { Vary: 'Accept-Encoding' } : {}),
+    ...(variant.encoding ? { 'Content-Encoding': variant.encoding } : {}),
   };
 
-  return new Response(req.method === 'HEAD' ? null : file.stream(), {
+  return new Response(req.method === 'HEAD' ? null : Bun.file(variant.path).stream(), {
     status: 200,
     headers,
   });

@@ -1,20 +1,38 @@
-import { useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import type { IMultiplayerController } from '../network/types';
 import { NetControllerContext, setNetController } from '../gameplay/netBridge';
+import { lazyWithRetry, LoadErrorBoundary } from '../loading/lazyWithRetry';
+import { whenIdle } from '../loading/whenIdle';
 import { useGameStore } from '../store/gameStore';
-import { AnalogPhotoMode } from './AnalogPhotoMode';
-import { DiegeticHUD } from './DiegeticHUD';
 import { LandingOverlay } from './LandingOverlay';
 import { MistLoadingVeil } from './MistLoadingVeil';
-import { MobileTouchControls } from './MobileTouchControls';
-import { AlmanacModal } from './modals/AlmanacModal';
-import { ChannelsModal } from './modals/ChannelsModal';
-import { PocketMapModal } from './modals/PocketMapModal';
-import { PolaroidWallModal } from './modals/PolaroidWallModal';
-import { SettingsModal } from './modals/SettingsModal';
-import { WardrobeModal } from './modals/WardrobeModal';
-import { WindChimeModal } from './modals/WindChimeModal';
 import { DIEGETIC_GLOBAL_CSS } from './uiStyles';
+
+const DiegeticHUD = lazyWithRetry(() => import('./DiegeticHUD').then((m) => m.DiegeticHUD));
+const MobileTouchControls = lazyWithRetry(() =>
+  import('./MobileTouchControls').then((m) => m.MobileTouchControls)
+);
+const AnalogPhotoMode = lazyWithRetry(() => import('./AnalogPhotoMode').then((m) => m.AnalogPhotoMode));
+const PocketMapModal = lazyWithRetry(() => import('./modals/PocketMapModal').then((m) => m.PocketMapModal));
+const WardrobeModal = lazyWithRetry(() => import('./modals/WardrobeModal').then((m) => m.WardrobeModal));
+const ChannelsModal = lazyWithRetry(() => import('./modals/ChannelsModal').then((m) => m.ChannelsModal));
+const PolaroidWallModal = lazyWithRetry(() =>
+  import('./modals/PolaroidWallModal').then((m) => m.PolaroidWallModal)
+);
+const WindChimeModal = lazyWithRetry(() => import('./modals/WindChimeModal').then((m) => m.WindChimeModal));
+const AlmanacModal = lazyWithRetry(() => import('./modals/AlmanacModal').then((m) => m.AlmanacModal));
+const SettingsModal = lazyWithRetry(() => import('./modals/SettingsModal').then((m) => m.SettingsModal));
+
+const OPENED_ON_DEMAND = [
+  AnalogPhotoMode,
+  PocketMapModal,
+  WardrobeModal,
+  ChannelsModal,
+  PolaroidWallModal,
+  WindChimeModal,
+  AlmanacModal,
+  SettingsModal,
+];
 
 export interface DiegeticUIRootProps {
   net?: IMultiplayerController;
@@ -29,6 +47,7 @@ export function DiegeticUIRoot({ net }: DiegeticUIRootProps) {
   const hasEnteredWorld = useGameStore((s) => s.hasEnteredWorld);
   const photoModeActive = useGameStore((s) => s.photoModeActive);
   const activeModal = useGameStore((s) => s.activeModal);
+  const sceneReady = useGameStore((s) => s.sceneReady);
   const [hudPrewarmed, setHudPrewarmed] = useState(false);
 
   useEffect(() => {
@@ -37,10 +56,18 @@ export function DiegeticUIRoot({ net }: DiegeticUIRootProps) {
     }
   }, [net]);
 
+  // Once the world is visible, fetch the rest in the background so nothing has to load on first use
   useEffect(() => {
-    const t = window.setTimeout(() => setHudPrewarmed(true), 220);
-    return () => window.clearTimeout(t);
-  }, []);
+    if (!sceneReady) return;
+    whenIdle(() => {
+      void MobileTouchControls.preload();
+      void DiegeticHUD.preload().then(() => setHudPrewarmed(true));
+      whenIdle(() => {
+        OPENED_ON_DEMAND.forEach((part) => void part.preload());
+        void import('../gameplay/HighlandAvatar').then((m) => m.preloadAllHikers()).catch(() => {});
+      });
+    });
+  }, [sceneReady]);
 
   return (
     <NetControllerContext.Provider value={net ?? null}>
@@ -64,34 +91,50 @@ export function DiegeticUIRoot({ net }: DiegeticUIRootProps) {
 
         {!hasEnteredWorld && <LandingOverlay net={net} />}
 
-        {(hasEnteredWorld || hudPrewarmed) && (
-          <div
-            style={{ display: hasEnteredWorld && !photoModeActive ? 'contents' : 'none' }}
-            aria-hidden={!hasEnteredWorld || photoModeActive}
-          >
-            <DiegeticHUD net={net} />
-          </div>
-        )}
+        <LoadErrorBoundary>
+          <Suspense fallback={null}>
+            {(hasEnteredWorld || hudPrewarmed) && (
+              <div
+                style={{ display: hasEnteredWorld && !photoModeActive ? 'contents' : 'none' }}
+                aria-hidden={!hasEnteredWorld || photoModeActive}
+              >
+                <DiegeticHUD net={net} />
+              </div>
+            )}
+          </Suspense>
+        </LoadErrorBoundary>
 
-        {hasEnteredWorld && photoModeActive && <AnalogPhotoMode net={net} />}
+        <LoadErrorBoundary>
+          <Suspense fallback={null}>
+            {hasEnteredWorld && photoModeActive && <AnalogPhotoMode net={net} />}
+          </Suspense>
+        </LoadErrorBoundary>
 
-        {hasEnteredWorld && <MobileTouchControls />}
+        <LoadErrorBoundary>
+          <Suspense fallback={null}>
+            {hasEnteredWorld && <MobileTouchControls />}
+          </Suspense>
+        </LoadErrorBoundary>
 
-        {hasEnteredWorld && !photoModeActive && activeModal === 'map' && <PocketMapModal />}
-        {hasEnteredWorld && !photoModeActive && activeModal === 'wardrobe' && (
-          <WardrobeModal net={net} />
-        )}
-        {hasEnteredWorld && !photoModeActive && activeModal === 'channels' && (
-          <ChannelsModal net={net} />
-        )}
-        {hasEnteredWorld && !photoModeActive && activeModal === 'polaroids' && (
-          <PolaroidWallModal net={net} />
-        )}
-        {hasEnteredWorld && !photoModeActive && activeModal === 'windchimes' && (
-          <WindChimeModal net={net} />
-        )}
-        {hasEnteredWorld && !photoModeActive && activeModal === 'almanac' && <AlmanacModal />}
-        {hasEnteredWorld && !photoModeActive && activeModal === 'settings' && <SettingsModal />}
+        <LoadErrorBoundary key={activeModal}>
+          <Suspense fallback={null}>
+            {hasEnteredWorld && !photoModeActive && activeModal === 'map' && <PocketMapModal />}
+            {hasEnteredWorld && !photoModeActive && activeModal === 'wardrobe' && (
+              <WardrobeModal net={net} />
+            )}
+            {hasEnteredWorld && !photoModeActive && activeModal === 'channels' && (
+              <ChannelsModal net={net} />
+            )}
+            {hasEnteredWorld && !photoModeActive && activeModal === 'polaroids' && (
+              <PolaroidWallModal net={net} />
+            )}
+            {hasEnteredWorld && !photoModeActive && activeModal === 'windchimes' && (
+              <WindChimeModal net={net} />
+            )}
+            {hasEnteredWorld && !photoModeActive && activeModal === 'almanac' && <AlmanacModal />}
+            {hasEnteredWorld && !photoModeActive && activeModal === 'settings' && <SettingsModal />}
+          </Suspense>
+        </LoadErrorBoundary>
       </div>
     </NetControllerContext.Provider>
   );

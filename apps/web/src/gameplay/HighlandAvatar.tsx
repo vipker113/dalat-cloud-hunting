@@ -18,7 +18,8 @@ import {
   sampleWalkableHeight,
   VehicleRole,
 } from '@dalat/protocol';
-import { useGameStore } from '../store/gameStore';
+import { finishLoadStep } from '../loading/loadProgress';
+import { useGameStore, whenSceneReady } from '../store/gameStore';
 import { readLiveScooterPoses } from './SuperCub50Vehicle';
 import {
   buildEyewearGroup,
@@ -254,12 +255,16 @@ export function loadSharedHikerClips(): Promise<{
   return sharedClipsPromise;
 }
 
-// Kick off preload immediately so avatars and 3D studio thumbnails appear instantaneously!
-if (typeof window !== 'undefined') {
-  void loadSharedHikerClips();
-  for (const url of ALL_HIKER_GLB_URLS) {
-    void loadMasterHikerGroup(url);
-  }
+/** Starts with the outfit the player is wearing; other body models load on first use or via preloadAllHikers() */
+const { outfit: initialOutfit } = useGameStore.getState();
+void Promise.all([
+  loadSharedHikerClips(),
+  loadMasterHikerGroup(resolveBaseGlbForCoat(initialOutfit.coatStyle, resolveEffectiveGender(initialOutfit))),
+]).then(() => finishLoadStep('avatar'));
+
+/** Fetches the remaining body models one at a time so changing outfit is instant */
+export async function preloadAllHikers(): Promise<void> {
+  for (const url of ALL_HIKER_GLB_URLS) await loadMasterHikerGroup(url);
 }
 
 // Shared material pool keyed by slot + color so 33 avatars share exact GPU material programs
@@ -753,6 +758,9 @@ export function HighlandAvatar({
     };
 
     void (async () => {
+      // Other hikers must not compete with the player's own avatar and the landmarks for bandwidth
+      if (!isLocal) await whenSceneReady();
+      if (cancelled) return;
       const [masterScene, sharedAnim] = await Promise.all([
         loadMasterHikerGroup(modelUrl),
         loadSharedHikerClips(),

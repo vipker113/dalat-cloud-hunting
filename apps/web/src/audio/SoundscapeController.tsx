@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
-import { useGameStore } from '../store/gameStore';
+import { whenIdle } from '../loading/whenIdle';
+import { useGameStore, whenSceneReady } from '../store/gameStore';
 import {
   GUITAR_CHORDS,
   playHighlandJamChord,
@@ -321,11 +322,13 @@ export function SoundscapeController() {
 
     // Pre-initialize AudioContext + filter graph during idle on Landing (starts suspended cleanly)
     // so clicking "Vào Đón Bình Minh" only calls async ctx.resume() (<0.2ms instead of ~200ms CoreAudio init)!
-    const prewarmAudioTimer = window.setTimeout(() => {
-      if (useGameStore.getState().audioEnabled && !document.hidden) {
-        ensureAudioEngine();
-      }
-    }, 180);
+    // Waits for the world to appear because creating the context blocks the main thread
+    let unmounted = false;
+    void whenSceneReady().then(() =>
+      whenIdle(() => {
+        if (!unmounted && useGameStore.getState().audioEnabled && !document.hidden) ensureAudioEngine();
+      })
+    );
 
     let nextBirdTimeMs = Date.now() + 2600;
     let nextAmbientChordMs = Date.now() + 5500;
@@ -440,7 +443,7 @@ export function SoundscapeController() {
     }, 100);
 
     return () => {
-      window.clearTimeout(prewarmAudioTimer);
+      unmounted = true;
       window.clearInterval(timer);
       window.removeEventListener('pointerdown', onUserGesture);
       window.removeEventListener('keydown', onUserGesture);
