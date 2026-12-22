@@ -1,6 +1,6 @@
 # Big Update: đẹp hơn, tải nhanh hơn, chạy mượt hơn
 
-Ngày lập: 2026-12-22. Trạng thái: chờ duyệt.
+Ngày lập: 2026-12-22. Trạng thái: xong giai đoạn 1–4 và phần đo trên máy tính của giai đoạn 5; còn đo điện thoại thật và phát hành.
 
 ## 1. Mục tiêu
 
@@ -114,6 +114,33 @@ Phần tiết kiệm được dùng để trả cho hình ảnh ở giai đoạn
 1. Đo lại toàn bộ trên máy tính, Android, iPhone; so với mục 1.
 2. Đi hết 5 địa danh, lái xe, chụp ảnh, chơi 2 người trở lên.
 3. Phát hành cho một phòng thử trước, theo dõi lỗi, rồi mở cho mọi người.
+
+**Trạng thái 22/12/2026:** giai đoạn 2, 3, 4 đã làm xong. Ở giai đoạn 5 đã làm mục 2 (với người chơi ảo) và phần máy tính của mục 1. Chưa đo trên điện thoại thật và chưa phát hành.
+
+Thời gian vẽ một khung, M2 Pro, 2560×1300, mức cao (mục tiêu ≤ 8 ms sau khi nâng hình ảnh):
+
+| Cảnh | Trước giai đoạn 2 | Hiện tại |
+|---|---|---|
+| Hiên quán, ban ngày | 5,9 ms | 5,0 ms |
+| Hiên quán, sương sáng | 7,3–8,5 ms | 6,6 ms |
+| Lối mòn, trưa | 8,3 ms | 5,7 ms |
+| Sườn đồi | 8,4 ms | 5,5 ms |
+| Bình minh trên cầu | 5,5 ms | 4,8 ms |
+| Đồi thông, chiều tối | 6,3 ms | 4,7 ms |
+
+Mức nhẹ (844×390, nét gấp đôi) giữ nguyên khoảng 2,1–2,2 ms một khung, cũng đo trên M2 Pro.
+
+| Chỉ số khác, bản production chạy local | Hiện tại | Mục tiêu |
+|---|---|---|
+| Chạy liên tục 22 giây trên Mac | 60 FPS, khung chậm nhất 34 ms | không khung nào quá 100 ms |
+| 4 người vào phòng cùng lúc, trình duyệt chưa có sẵn shader | đơ 0,14–0,15 s (trước khi sửa: 1,0 s) | ≤ 0,1 s (chưa đạt) |
+| Đổi mức đồ họa bằng tay (bản dev) | đơ 0,08–0,2 s | ≤ 0,1 s (chưa đạt) |
+| Dữ liệu tải trước khi vào thế giới, điện thoại giả lập | 2,6–2,7 MB | ≤ 2,5 MB (chưa đạt, model thông mới nặng hơn) |
+| Đoạn đơ dài nhất khi tải, điện thoại giả lập | thường 0,19–0,22 s, lần đầu 0,28 s | ≤ 0,2 s (sát mốc) |
+
+Còn lại: áo choàng và poncho bị tay áo xuyên qua, có từ trước. Người mới vào được chọn ngẫu nhiên trong các mẫu áo vừa người; ai muốn vẫn chọn được áo choàng trong tủ đồ.
+
+Khi sửa cây thông: chạy `tools/blender_build_pines.py` trong Blender rồi `bun tools/asset-pipeline/packWebModels.ts dalat_pines.glb`.
 
 ## 4. Điều kiện để qua mỗi giai đoạn
 - `bun run typecheck`, `bun test`, `bun run build` đều đạt; không có lỗi trong console.
