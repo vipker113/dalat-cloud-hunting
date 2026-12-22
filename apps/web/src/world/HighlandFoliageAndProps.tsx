@@ -16,7 +16,7 @@ import { finishLoadStep } from '../loading/loadProgress';
 import { lighting } from '../environment/lighting';
 import { getNoiseTexture } from '../environment/noiseTexture';
 import { useGameStore } from '../store/gameStore';
-import { extractWorldBakedMesh, dequantizeGeometryToFloat32 } from './glbGeometry';
+import { extractWorldBakedMesh } from './glbGeometry';
 import {
   buildDaisyPatch,
   buildHydrangeaBush,

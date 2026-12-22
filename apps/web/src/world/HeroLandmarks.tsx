@@ -11,10 +11,6 @@ import { createMenuMaterial, dressCafe, updateCafeLights } from './cafeInterior'
 import { buildHydrangeaBush } from './plantGeometry';
 import { useGameStore } from '../store/gameStore';
 
-function clamp(v: number, min: number, max: number): number {
-  return v < min ? min : v > max ? max : v;
-}
-
 const TURBINE_PLACEMENTS: ReadonlyArray<{
   pos: [number, number, number];
   yaw: number;

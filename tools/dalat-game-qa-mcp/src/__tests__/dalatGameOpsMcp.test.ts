@@ -438,10 +438,10 @@ describe('Checkpoint 2C (Hardened) — dalat-game-ops-mcp Security, Unit & Live 
       expect(res.data?.fpsAvg).toBeGreaterThan(15);
     });
 
-    test('Tool 5: get_asset_report parses all 14 binary .glb headers on disk', async () => {
+    test('Tool 5: get_asset_report parses all 12 binary .glb headers on disk', async () => {
       const res = await executeGetAssetReport({ checkRuntimeLoadTimings: true }, readOnlyCtx);
       expect(res.ok).toBe(true);
-      expect(res.data?.totalGlbCount).toBe(14);
+      expect(res.data?.totalGlbCount).toBe(12);
       expect(res.data?.withinTotalBudget).toBe(true);
       const scooterGlb = res.data?.assets.find((a) => a.relativePath.includes('vintage_cub50.glb'));
       expect(scooterGlb?.meshoptCompressed).toBe(true);

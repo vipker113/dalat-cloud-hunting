@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { MeshoptDecoder } from 'meshoptimizer';
-import { useFrame } from '@react-three/fiber';
+import { useFrame, useThree } from '@react-three/fiber';
 import {
   EmoteId,
   ensureCoatMatchesGender,
@@ -20,6 +20,8 @@ import {
 } from '@dalat/protocol';
 import { finishLoadStep } from '../loading/loadProgress';
 import { useGameStore, whenSceneReady } from '../store/gameStore';
+import { compileInBackground } from '../world/backgroundCompile';
+import { renderGate } from '../world/renderGate';
 import { attachAvatarLod, AvatarLodState, joinLodIndices, pickAvatarLod } from './avatarLod';
 import { readLiveScooterPoses } from './SuperCub50Vehicle';
 import {
@@ -732,6 +734,7 @@ export function HighlandAvatar({
   seed = 0.37,
   getMotion,
 }: HighlandAvatarProps) {
+  const { gl, scene, camera } = useThree();
   const avatarRootRef = useRef<THREE.Group>(null);
   const charOffsetRef = useRef<THREE.Group>(null);
   const handSocketRef = useRef<THREE.Group>(null);
@@ -977,6 +980,21 @@ export function HighlandAvatar({
     outfit.backpack,
     isLocal,
   ]);
+
+  // Someone joining must not freeze the game: stay hidden until the shaders of this body and outfit are compiled.
+  // Everything on stage before the world opens is prepared by ScenePreparation instead.
+  useEffect(() => {
+    const avatarRoot = avatarRootRef.current;
+    if (!rigState || !avatarRoot || !renderGate.open) return;
+    let cancelled = false;
+    avatarRoot.visible = false;
+    void compileInBackground(gl, scene, camera, avatarRoot).then(() => {
+      if (!cancelled) avatarRoot.visible = true;
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [rigState, gl, scene, camera]);
 
   const propMats = useMemo(() => {
     return {
