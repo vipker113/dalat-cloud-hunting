@@ -44,6 +44,8 @@ export const volumetricCloudSharedUniforms = {
   uFogColor: { value: new THREE.Color('#C9D6E8') },
   uFogDensity: { value: 0.00088 },
   uQualitySteps: { value: 28.0 },
+  /** Shifts the march start every frame; only useful when frames are accumulated afterwards */
+  uJitter: { value: 0 },
 };
 
 function createVolumetricCloudTextures(): {
@@ -98,6 +100,7 @@ export const VOLUMETRIC_CLOUD_COMMON_GLSL = /* glsl */ `
   uniform vec3 uFogColor;
   uniform float uFogDensity;
   uniform float uQualitySteps;
+  uniform float uJitter;
 
   float cloudIgn(vec2 p) {
     vec3 magic = vec3(0.06711056, 0.00583715, 52.9829189);
@@ -273,7 +276,7 @@ export const VOLUMETRIC_CLOUD_COMMON_GLSL = /* glsl */ `
     float fSteps = float(steps);
     // Gentle sub-step jitter damped when ray span is short near solid geometry -> ZERO stipple dots!
     float jitterAmp = smoothstep(4.0, 26.0, span);
-    float jitter = mix(0.5, cloudIgn(fragCoord), jitterAmp);
+    float jitter = mix(0.5, fract(cloudIgn(fragCoord) + uJitter), jitterAmp);
 
     vec3 sunDir = normalize(uSunDir);
     float cosTheta = dot(rayDir, sunDir);
@@ -318,8 +321,9 @@ export const VOLUMETRIC_CLOUD_COMMON_GLSL = /* glsl */ `
       float hFrac = 0.5;
       float sigma = evalCloudDensity3D(p, roofY, bottomY, tInfo, detailLod, hFrac);
 
-      // Keep a crisp 3m personal visibility bubble around camera & smoothly feather out to 20m
-      float nearClear = smoothstep(3.0, 20.0, camDist);
+      // The character (3-12 m from the camera) and everything within reach stays clear of cloud
+      float nearClear = smoothstep(9.0, 58.0, camDist);
+      nearClear *= nearClear;
       float solidFeather = hasSceneHit > 0.5 ? smoothstep(0.05, 3.2, sceneHitDist - camDist) : 1.0;
       sigma *= nearClear * solidFeather;
 
@@ -475,7 +479,8 @@ export const VOLUMETRIC_CLOUD_PASS_FRAG = /* glsl */ `
       gl_FragCoord.xy
     );
 
-    gl_FragColor = cloud;
+    // Premultiplied, so blending neighbouring texels never darkens cloud edges
+    gl_FragColor = vec4(cloud.rgb * cloud.a, cloud.a);
   }
 `;
 
@@ -611,7 +616,11 @@ export function CloudSeaSystem() {
             : 0.00084;
 
     const u = volumetricCloudSharedUniforms;
-    u.uQualitySteps.value = qualityTier === 'high' ? 20.0 : qualityTier === 'medium' ? 14.0 : 9.0;
+    // PostPipeline sets the step count when it draws the clouds itself
+    if (isMobile) {
+      u.uQualitySteps.value = 9.0;
+      u.uJitter.value = 0;
+    }
     u.uTime.value = t;
     u.uCloudBottomY.value += (atmo.cloudBottomY - u.uCloudBottomY.value) * lerpRate;
     u.uCloudTopY.value += (atmo.cloudTopY - u.uCloudTopY.value) * lerpRate;
@@ -628,16 +637,12 @@ export function CloudSeaSystem() {
     u.uFogColor.value.lerp(_colFog, lerpRate);
   });
 
-  // On Desktop/Medium tiers, DaLatVolumetricCloudPass in CinematicPostProcessing renders clouds
-  // with 100% hardware DepthTexture occlusion; only render proxy plane on Mobile fallback tier.
-  if (!isMobile) {
-    return null;
-  }
-
+  // PostPipeline draws the clouds on the other tiers. The mesh stays mounted so its shader can be prepared early.
   return (
     <group name="DaLatCloudSeaSystemMobile">
       <mesh
         name="VolumetricCloudOceanMobile"
+        visible={isMobile}
         geometry={slabGeometry}
         material={mobileSlabMaterial}
         frustumCulled={false}

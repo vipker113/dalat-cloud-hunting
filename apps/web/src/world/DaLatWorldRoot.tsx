@@ -1,3 +1,4 @@
+import '../environment/shaderTweaks';
 import { useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import { computeWorldAtmosphere } from '@dalat/protocol';
@@ -5,16 +6,15 @@ import { CloudSeaSystem } from '../environment/CloudSeaSystem';
 import { SkyAndLighting } from '../environment/SkyAndLighting';
 import { CinematicPostProcessing } from '../environment/CinematicPostProcessing';
 import { HighlandAtmosphereParticles } from '../environment/HighlandAtmosphereParticles';
-import { useGameStore, type QualityTier } from '../store/gameStore';
+import { useGameStore } from '../store/gameStore';
 import { DaLatWorldTerrain } from './DaLatWorldTerrain';
 import { HighlandFoliageAndProps } from './HighlandFoliageAndProps';
 import { HighlandMeadowGrass } from './HighlandMeadowGrass';
 import { HeroLandmarks } from './HeroLandmarks';
+import { QualityGovernor } from './qualityGovernor';
+import { renderScale } from './renderScale';
 import { sceneRenderStats } from './sceneRenderStats';
 
-const TIER_ORDER: readonly QualityTier[] = ['mobile', 'medium', 'high'];
-const LOW_FPS = 48;
-const VERY_LOW_FPS = 24;
 /** Grace period after the world appears */
 const INITIAL_COOLDOWN_SEC = 4;
 
@@ -27,12 +27,8 @@ function AdaptiveQualityAndAtmosphereGovernor() {
   const lastPerfTimestampMsRef = useRef<number>(
     typeof performance !== 'undefined' ? performance.now() : Date.now()
   );
-  const lowFpsStreakRef = useRef(0);
-  const highFpsStreakRef = useRef(0);
-  const tierCooldownSecRef = useRef(INITIAL_COOLDOWN_SEC);
-  // Highest tier auto-quality may use: the tier the device started on, lowered whenever a tier proves too slow.
-  // The first switch to a tier compiles its shaders and can freeze the game for seconds, so never climb past this.
-  const autoTierCeilingRef = useRef(TIER_ORDER.indexOf(useGameStore.getState().qualityTier));
+  const governorRef = useRef<QualityGovernor | null>(null);
+  governorRef.current ??= new QualityGovernor(useGameStore.getState().qualityTier, INITIAL_COOLDOWN_SEC);
 
   useFrame((_, rawDt) => {
     const dt = Math.min(rawDt, 0.1);
@@ -92,10 +88,7 @@ function AdaptiveQualityAndAtmosphereGovernor() {
     // 2. AdaptiveQualityGovernor & 1.0s perfMetrics reporter (reads real 3D scene drawCalls/triangles)
     perfFramesRef.current += 1;
     // Loading stalls say nothing about how fast the world renders
-    if (!useGameStore.getState().sceneReady) tierCooldownSecRef.current = INITIAL_COOLDOWN_SEC;
-    if (tierCooldownSecRef.current > 0) {
-      tierCooldownSecRef.current = Math.max(0, tierCooldownSecRef.current - dt);
-    }
+    if (!useGameStore.getState().sceneReady) governorRef.current!.hold(INITIAL_COOLDOWN_SEC);
 
     const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const elapsedSec = (nowMs - lastPerfTimestampMsRef.current) / 1000;
@@ -126,37 +119,14 @@ function AdaptiveQualityAndAtmosphereGovernor() {
       const tabVisible =
         typeof document === 'undefined' || document.visibilityState === 'visible';
 
-      if (st.autoQuality && tabVisible && tierCooldownSecRef.current <= 0) {
-        const tierIdx = TIER_ORDER.indexOf(st.qualityTier);
-        if (fps < LOW_FPS) {
-          lowFpsStreakRef.current += 1;
-          highFpsStreakRef.current = 0;
-
-          if (lowFpsStreakRef.current >= 3 && tierIdx > 0) {
-            lowFpsStreakRef.current = 0;
-            tierCooldownSecRef.current = 6.0;
-            const nextIdx = fps < VERY_LOW_FPS ? 0 : tierIdx - 1;
-            autoTierCeilingRef.current = nextIdx;
-            st.setQualityTier(TIER_ORDER[nextIdx], true);
-          }
-        } else if (fps >= 57) {
-          highFpsStreakRef.current += 1;
-          lowFpsStreakRef.current = 0;
-
-          // Upgrade only while standing still so the switch never interrupts movement
-          if (
-            highFpsStreakRef.current >= 6 &&
-            tierIdx < autoTierCeilingRef.current &&
-            !st.localTransient.moving
-          ) {
-            highFpsStreakRef.current = 0;
-            tierCooldownSecRef.current = 8.0;
-            st.setQualityTier(TIER_ORDER[tierIdx + 1], true);
-          }
-        } else {
-          lowFpsStreakRef.current = 0;
-          highFpsStreakRef.current = 0;
-        }
+      const governor = governorRef.current!;
+      governor.setTier(st.qualityTier);
+      if (!st.autoQuality) {
+        renderScale.value = 1;
+      } else if (tabVisible) {
+        const next = governor.update(fps, elapsedSec, !st.localTransient.moving);
+        renderScale.value = next.scale;
+        if (next.tier !== st.qualityTier) st.setQualityTier(next.tier, true);
       }
     }
   });

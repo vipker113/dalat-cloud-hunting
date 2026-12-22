@@ -40,6 +40,7 @@ let labelLayoutFrameTime = -1;
 const placedScreenLabels: PlacedScreenLabel[] = [];
 const liveVisibleNearNumericIds = new Set<number>();
 const farBeaconNumericIdsScratch = new Set<number>();
+const drawnSilhouetteIds = new Set<number>();
 
 function isPeerInActiveNearAoi(
   peer: RemotePeerState,
@@ -645,17 +646,17 @@ function FarLanternSilhouettes({ nearSessionIds }: { nearSessionIds: Set<string>
 
     const t = clock.elapsedTime;
     let idx = 0;
-    const renderedSilhouetteNumericIds = new Set<number>();
+    drawnSilhouetteIds.clear();
 
     for (let i = 0; i < st.farBeacons.length && idx < MAX_FAR_LANTERNS; i++) {
       const b = st.farBeacons[i];
       if (
         liveVisibleNearNumericIds.has(b.numericId) ||
-        renderedSilhouetteNumericIds.has(b.numericId)
+        drawnSilhouetteIds.has(b.numericId)
       ) {
         continue;
       }
-      renderedSilhouetteNumericIds.add(b.numericId);
+      drawnSilhouetteIds.add(b.numericId);
       const bob = Math.sin(t * 2.2 + b.numericId * 0.7) * 0.06;
 
       dummy.position.set(b.x, b.y + 0.82, b.z);
@@ -672,19 +673,18 @@ function FarLanternSilhouettes({ nearSessionIds }: { nearSessionIds: Set<string>
       idx++;
     }
 
-    const peerKeys = Object.keys(st.peers);
-    for (let i = 0; i < peerKeys.length && idx < MAX_FAR_LANTERNS; i++) {
-      const sid = peerKeys[i];
+    for (const sid in st.peers) {
+      if (idx >= MAX_FAR_LANTERNS) break;
       const p = st.peers[sid];
       if (!p) continue;
       if (
         (nearSessionIds.has(sid) && liveVisibleNearNumericIds.has(p.numericId)) ||
         liveVisibleNearNumericIds.has(p.numericId) ||
-        renderedSilhouetteNumericIds.has(p.numericId)
+        drawnSilhouetteIds.has(p.numericId)
       ) {
         continue;
       }
-      renderedSilhouetteNumericIds.add(p.numericId);
+      drawnSilhouetteIds.add(p.numericId);
       const bob = Math.sin(t * 2.2 + p.numericId * 0.7) * 0.06;
 
       dummy.position.set(p.x, p.y + 0.82, p.z);
@@ -701,6 +701,8 @@ function FarLanternSilhouettes({ nearSessionIds }: { nearSessionIds: Set<string>
 
     capeMesh.count = idx;
     orbMesh.count = idx;
+    capeMesh.visible = idx > 0;
+    orbMesh.visible = idx > 0;
     capeMesh.instanceMatrix.needsUpdate = true;
     orbMesh.instanceMatrix.needsUpdate = true;
   });

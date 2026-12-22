@@ -42,6 +42,8 @@ import {
 } from './SuperCub50Vehicle';
 
 // Zero-GC module-level scratch math primitives
+/** A key pressed inside a text box may be released after the box closes; that keyup is not a shortcut */
+const AFTER_TYPING_GRACE_MS = 400;
 const _invMat = new THREE.Matrix4();
 const _normalMat = new THREE.Matrix3();
 const _ray = new THREE.Ray();
@@ -302,6 +304,7 @@ export function PlayerController({ net: propNet }: PlayerControllerProps) {
   useEffect(() => {
     const moveKeys = moveKeysRef.current!;
     let lastImeBurstMs = -1000;
+    let lastTypingMs = -1000;
 
     const syncMoveKeys = () => {
       keysRef.current.forward = moveKeys.forward;
@@ -320,8 +323,127 @@ export function PlayerController({ net: propNet }: PlayerControllerProps) {
       keysRef.current.space = false;
     };
 
+    /** Single-key actions; `code` is the physical key, also when a typing tool swallowed its keydown */
+    const runShortcut = (code: string) => {
+      const st = useGameStore.getState();
+      // Super Cub 50 Shortcuts: [X] Summon/Stow, [F] Dismount, [H] Horn, [L] Headlight, [V] Passenger Pose
+      if (!st.photoModeActive && st.activeModal === 'none') {
+        if (code === 'KeyX') {
+          playKickstandClack();
+          net.summonScooter();
+          return;
+        }
+        if (code === 'KeyF' && st.localVehicleRole !== 'none' && st.localVehicleId) {
+          playKickstandClack();
+          net.interactScooter(st.localVehicleId, 'dismount');
+          return;
+        }
+        if (code === 'KeyH' && st.localVehicleRole === 'driver') {
+          playScooterHorn(1.0);
+          net.sendScooterHorn();
+          return;
+        }
+        if (code === 'KeyL' && st.localVehicleRole === 'driver' && st.localVehicleId) {
+          net.interactScooter(st.localVehicleId, 'toggle_light');
+          return;
+        }
+        if (code === 'KeyV' && st.localVehicleRole === 'passenger' && st.localVehicleId) {
+          net.interactScooter(st.localVehicleId, 'toggle_pose');
+          return;
+        }
+      }
+
+      // Context Interaction [E] (Accept Ride Invite / Dismount when stopped / Interact Prompt / Greet Peer)
+      if (code === 'KeyE' && !st.photoModeActive && st.activeModal === 'none') {
+        if (st.incomingRideInvite && st.localVehicleRole === 'none') {
+          playKickstandClack();
+          net.acceptScooterInvite(st.incomingRideInvite.scooterId);
+          return;
+        }
+        if (
+          st.localVehicleId &&
+          (st.localVehicleRole === 'passenger' ||
+            (st.localVehicleRole === 'driver' && st.localTransient.scooterSpeedKmh < 4.5))
+        ) {
+          playKickstandClack();
+          net.interactScooter(st.localVehicleId, 'dismount');
+          return;
+        }
+        if (st.nearbyPrompt) {
+          executeInteractPrompt(st.nearbyPrompt, net);
+        } else if (st.nearbyPeer) {
+          executePeerSocialAction('greet', st.nearbyPeer, net);
+        }
+        return;
+      }
+
+      // Quick Social Interactions when near another cloud-hunter: [G] Greet, [H] Warm Cup Clink, [V] Cheer, [F] Gift Flower, [B] Sparkler, [C] Portrait
+      if (!st.photoModeActive && st.activeModal === 'none' && st.nearbyPeer) {
+        if (code === 'KeyG') {
+          executePeerSocialAction('greet', st.nearbyPeer, net);
+          return;
+        }
+        if (code === 'KeyH') {
+          executePeerSocialAction('cheers', st.nearbyPeer, net);
+          return;
+        }
+        if (code === 'KeyV') {
+          executePeerSocialAction('cheer', st.nearbyPeer, net);
+          return;
+        }
+        if (code === 'KeyF') {
+          executePeerSocialAction('gift_flower', st.nearbyPeer, net);
+          return;
+        }
+        if (code === 'KeyB') {
+          executePeerSocialAction('sparkler', st.nearbyPeer, net);
+          return;
+        }
+        if (code === 'KeyC') {
+          executePeerSocialAction('photo', st.nearbyPeer, net);
+          return;
+        }
+      }
+
+      // Campfire Acoustic Guitar Chords [1..6]
+      if (
+        !st.photoModeActive &&
+        st.activeModal === 'none' &&
+        (code === 'Digit1' ||
+          code === 'Digit2' ||
+          code === 'Digit3' ||
+          code === 'Digit4' ||
+          code === 'Digit5' ||
+          code === 'Digit6')
+      ) {
+        const lt = st.localTransient;
+        if (isNearCampfireStage(lt.x, lt.z) || st.heldItem === 'guitar') {
+          const idx = parseInt(code.replace('Digit', ''), 10) - 1;
+          triggerGuitarChord(idx, net);
+          return;
+        }
+      }
+
+      // Quick Diegetic Shortcuts: [P] Film Camera, [M] Pocket Map, [J] Cloud Almanac, [O] Wardrobe
+      if (code === 'KeyP') {
+        const nextPhoto = !st.photoModeActive;
+        if (nextPhoto && st.heldItem !== 'film_camera') {
+          st.setHeldItem('film_camera');
+          net.sendHeldItem('film_camera');
+        }
+        st.setPhotoMode(nextPhoto);
+      } else if (code === 'KeyM' && !st.photoModeActive) {
+        st.setActiveModal(st.activeModal === 'map' ? 'none' : 'map');
+      } else if (code === 'KeyJ' && !st.photoModeActive) {
+        st.setActiveModal(st.activeModal === 'almanac' ? 'none' : 'almanac');
+      } else if (code === 'KeyO' && !st.photoModeActive) {
+        st.setActiveModal(st.activeModal === 'wardrobe' ? 'none' : 'wardrobe');
+      }
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (isTypingInInput()) {
+        lastTypingMs = performance.now();
         clearAllKeys();
         if (e.key === 'Escape') {
           (document.activeElement as HTMLElement | null)?.blur();
@@ -442,127 +564,9 @@ export function PlayerController({ net: propNet }: PlayerControllerProps) {
         }
       }
 
-      // Ignore all single-key shortcuts while Vietnamese Telex/VNI IME is composing (e.g. `oo -> ô`) or chat drawer is open!
-      if (isComposing || isNonAsciiChar || st.chatDrawerOpen) {
-        return;
-      }
-
-      // Super Cub 50 Shortcuts: [X] Summon/Stow, [F] Dismount, [H] Horn, [L] Headlight, [V] Passenger Pose
-      if (!e.repeat && !st.photoModeActive && st.activeModal === 'none') {
-        if (code === 'KeyX') {
-          playKickstandClack();
-          net.summonScooter();
-          return;
-        }
-        if (code === 'KeyF' && st.localVehicleRole !== 'none' && st.localVehicleId) {
-          playKickstandClack();
-          net.interactScooter(st.localVehicleId, 'dismount');
-          return;
-        }
-        if (code === 'KeyH' && st.localVehicleRole === 'driver') {
-          playScooterHorn(1.0);
-          net.sendScooterHorn();
-          return;
-        }
-        if (code === 'KeyL' && st.localVehicleRole === 'driver' && st.localVehicleId) {
-          net.interactScooter(st.localVehicleId, 'toggle_light');
-          return;
-        }
-        if (code === 'KeyV' && st.localVehicleRole === 'passenger' && st.localVehicleId) {
-          net.interactScooter(st.localVehicleId, 'toggle_pose');
-          return;
-        }
-      }
-
-      // Context Interaction [E] (Accept Ride Invite / Dismount when stopped / Interact Prompt / Greet Peer)
-      if (code === 'KeyE' && !e.repeat && !st.photoModeActive && st.activeModal === 'none') {
-        if (st.incomingRideInvite && st.localVehicleRole === 'none') {
-          playKickstandClack();
-          net.acceptScooterInvite(st.incomingRideInvite.scooterId);
-          return;
-        }
-        if (
-          st.localVehicleId &&
-          (st.localVehicleRole === 'passenger' ||
-            (st.localVehicleRole === 'driver' && st.localTransient.scooterSpeedKmh < 4.5))
-        ) {
-          playKickstandClack();
-          net.interactScooter(st.localVehicleId, 'dismount');
-          return;
-        }
-        if (st.nearbyPrompt) {
-          executeInteractPrompt(st.nearbyPrompt, net);
-        } else if (st.nearbyPeer) {
-          executePeerSocialAction('greet', st.nearbyPeer, net);
-        }
-        return;
-      }
-
-      // Quick Social Interactions when near another cloud-hunter: [G] Greet, [H] Warm Cup Clink, [V] Cheer, [F] Gift Flower, [B] Sparkler, [C] Portrait
-      if (!e.repeat && !st.photoModeActive && st.activeModal === 'none' && st.nearbyPeer) {
-        if (code === 'KeyG') {
-          executePeerSocialAction('greet', st.nearbyPeer, net);
-          return;
-        }
-        if (code === 'KeyH') {
-          executePeerSocialAction('cheers', st.nearbyPeer, net);
-          return;
-        }
-        if (code === 'KeyV') {
-          executePeerSocialAction('cheer', st.nearbyPeer, net);
-          return;
-        }
-        if (code === 'KeyF') {
-          executePeerSocialAction('gift_flower', st.nearbyPeer, net);
-          return;
-        }
-        if (code === 'KeyB') {
-          executePeerSocialAction('sparkler', st.nearbyPeer, net);
-          return;
-        }
-        if (code === 'KeyC') {
-          executePeerSocialAction('photo', st.nearbyPeer, net);
-          return;
-        }
-      }
-
-      // Campfire Acoustic Guitar Chords [1..6]
-      if (
-        !e.repeat &&
-        !st.photoModeActive &&
-        st.activeModal === 'none' &&
-        (code === 'Digit1' ||
-          code === 'Digit2' ||
-          code === 'Digit3' ||
-          code === 'Digit4' ||
-          code === 'Digit5' ||
-          code === 'Digit6')
-      ) {
-        const lt = st.localTransient;
-        if (isNearCampfireStage(lt.x, lt.z) || st.heldItem === 'guitar') {
-          const idx = parseInt(code.replace('Digit', ''), 10) - 1;
-          triggerGuitarChord(idx, net);
-          return;
-        }
-      }
-
-      // Quick Diegetic Shortcuts: [P] Film Camera, [M] Pocket Map, [J] Cloud Almanac, [O] Wardrobe
-      if (!e.repeat) {
-        if (code === 'KeyP') {
-          const nextPhoto = !st.photoModeActive;
-          if (nextPhoto && st.heldItem !== 'film_camera') {
-            st.setHeldItem('film_camera');
-            net.sendHeldItem('film_camera');
-          }
-          st.setPhotoMode(nextPhoto);
-        } else if (code === 'KeyM' && !st.photoModeActive) {
-          st.setActiveModal(st.activeModal === 'map' ? 'none' : 'map');
-        } else if (code === 'KeyJ' && !st.photoModeActive) {
-          st.setActiveModal(st.activeModal === 'almanac' ? 'none' : 'almanac');
-        } else if (code === 'KeyO' && !st.photoModeActive) {
-          st.setActiveModal(st.activeModal === 'wardrobe' ? 'none' : 'wardrobe');
-        }
-      }
+      // Letters swallowed by a Vietnamese typing tool run their shortcut on keyup instead (see onKeyUp)
+      if (isImeSynthetic || isNonAsciiChar || e.repeat || st.chatDrawerOpen) return;
+      runShortcut(code);
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
@@ -580,8 +584,21 @@ export function PlayerController({ net: propNet }: PlayerControllerProps) {
       }
 
       // 2. Real releases always reach us with their true code; tool-posted keyups are filtered by the tracker
-      const isRealRelease = moveKeys.keyUp(e, resolveGameKeyCode(e));
+      const { real: isRealRelease, swallowedCode } = moveKeys.keyUp(e, resolveGameKeyCode(e));
       syncMoveKeys();
+
+      const st = useGameStore.getState();
+      if (
+        swallowedCode &&
+        !isMoveCode(swallowedCode) &&
+        st.hasEnteredWorld &&
+        !st.chatDrawerOpen &&
+        !isTypingInInput() &&
+        !(e.ctrlKey || e.metaKey || e.altKey) &&
+        performance.now() - lastTypingMs > AFTER_TYPING_GRACE_MS
+      ) {
+        runShortcut(swallowedCode);
+      }
 
       // Tool-posted keyups carry no Shift flag, so only a real release may stop the sprint
       if (isRealRelease && !e.isComposing && e.keyCode !== 229 && !e.shiftKey) {

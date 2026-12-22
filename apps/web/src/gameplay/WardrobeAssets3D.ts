@@ -178,24 +178,24 @@ export function resolveBaseGlbForCoat(coatStyle: CoatStyleId, gender?: AvatarGen
       case 'knit_sweater':
       case 'sherpa_cape':
       case 'cardigan_vest':
-        return '/assets/models/hiker_f_casual.glb?v=rpm2';
+        return '/assets/models/hiker_f_casual.glb?v=rpm3';
       case 'wool_trench':
       case 'highland_poncho':
       case 'velvet_cloak':
       default:
-        return '/assets/models/hiker_f_adventurer.glb?v=rpm2';
+        return '/assets/models/hiker_f_adventurer.glb?v=rpm3';
     }
   }
   switch (coatStyle) {
     case 'vintage_poncho':
     case 'tweed_overcoat':
-      return '/assets/models/hiker_m_sweater.glb?v=rpm2';
+      return '/assets/models/hiker_m_sweater.glb?v=rpm3';
     case 'puffer_vest':
     case 'quilted_gilet':
     case 'duffle_parka':
     case 'corduroy_safari':
     default:
-      return '/assets/models/hiker_m_jacket.glb?v=rpm2';
+      return '/assets/models/hiker_m_jacket.glb?v=rpm3';
   }
 }
 

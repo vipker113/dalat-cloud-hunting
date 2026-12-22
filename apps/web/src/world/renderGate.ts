@@ -6,6 +6,8 @@ import type * as THREE from 'three';
  */
 export const renderGate = {
   open: false,
-  /** Full-screen materials of the active post-processing chain, for precompiling */
+  /** Full-screen materials of the post-processing chain, for precompiling: those drawn off-screen... */
   listPostMaterials: (): THREE.Material[] => [],
+  /** ...and those drawn to the canvas */
+  listCanvasMaterials: (): THREE.Material[] => [],
 };

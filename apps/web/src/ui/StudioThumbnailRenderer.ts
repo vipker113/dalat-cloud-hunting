@@ -11,6 +11,7 @@ import type {
   PlayerOutfit,
 } from '@dalat/protocol';
 import { DEFAULT_OUTFIT } from '@dalat/protocol';
+import { attachAvatarLod } from '../gameplay/avatarLod';
 import {
   applyOutfitToClonedHiker,
   loadMasterHikerGroup,
@@ -30,8 +31,8 @@ import {
 import { studioThumbnailCache } from './studioThumbnailCache';
 
 const THUMB_PX = 128;
-const DEFAULT_REF_GLB = '/assets/models/hiker_f_adventurer.glb?v=rpm2';
-const DEFAULT_MALE_REF_GLB = '/assets/models/hiker_m_jacket.glb?v=rpm2';
+const DEFAULT_REF_GLB = '/assets/models/hiker_f_adventurer.glb?v=rpm3';
+const DEFAULT_MALE_REF_GLB = '/assets/models/hiker_m_jacket.glb?v=rpm3';
 
 interface StudioPosedRig {
   root: THREE.Group;
@@ -216,6 +217,7 @@ function getStudioPosedRig(url: string): Promise<StudioPosedRig | null> {
     if (!master) return null;
 
     const cloned = SkeletonUtils.clone(master) as THREE.Group;
+    attachAvatarLod(cloned);
     const mixer = new THREE.AnimationMixer(cloned);
     if (sharedAnim.clips.Idle) {
       const act = mixer.clipAction(sharedAnim.clips.Idle);

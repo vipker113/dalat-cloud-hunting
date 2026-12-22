@@ -22,9 +22,17 @@ export interface KeyDownResult {
   synthetic: boolean;
 }
 
+export interface KeyUpResult {
+  /** False for keyups posted by the typing tool rather than by the user */
+  real: boolean;
+  /** Letter whose keydown never arrived because the typing tool swallowed it; '' otherwise */
+  swallowedCode: string;
+}
+
 const MOVE_CODES = new Set([
   'KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
 ]);
+const TOOL_KEY_UP: KeyUpResult = { real: false, swallowedCode: '' };
 const PLACEHOLDER_CHARS = new Set(['\u202f', '\u200c']);
 /** Events of one rewrite are posted back to back; a longer gap means a real Backspace press */
 const BURST_GAP_MS = 80;
@@ -67,6 +75,8 @@ export class MovementKeyTracker {
   /** Held codes that were only inferred, never confirmed by a real event */
   private inferred = new Set<string>();
   private seq = 0;
+  /** Letters whose real keydown arrived and whose keyup is still to come */
+  private seenDown = new Set<string>();
 
   private word = '';
   private burst: { backspaces: number; placeholder: boolean; lastMs: number } | null = null;
@@ -89,6 +99,7 @@ export class MovementKeyTracker {
   clear(): void {
     this.held.clear();
     this.inferred.clear();
+    this.seenDown.clear();
     this.word = '';
     this.burst = null;
     this.pendingSyntheticUp = null;
@@ -133,27 +144,28 @@ export class MovementKeyTracker {
     if (/^[a-z]$/.test(key)) this.word = (this.word + key).slice(-MAX_WORD);
     else if (isSingleChar || code.startsWith('Arrow')) this.word = '';
 
+    if (code.startsWith('Key')) this.seenDown.add(code);
     if (isMoveCode(code)) this.confirm(code, Boolean(e.repeat));
     return { code, synthetic: false };
   }
 
-/** Returns false for keyups posted by the typing tool rather than by the user */
-  keyUp(e: KeyEventLike, fallbackCode = ''): boolean {
+  keyUp(e: KeyEventLike, fallbackCode = ''): KeyUpResult {
     const key = e.key.toLowerCase();
-    if (e.code === 'Backspace' || key === 'backspace') return false;
+    if (e.code === 'Backspace' || key === 'backspace') return TOOL_KEY_UP;
 
     if (this.pendingSyntheticUp !== null && this.pendingSyntheticUp === key && (e.code === 'KeyA' || !e.code)) {
       this.pendingSyntheticUp = null;
-      return false;
+      return TOOL_KEY_UP;
     }
-    if (e.code === 'KeyA' && key.length === 1 && key.normalize('NFD')[0] !== 'a') return false;
+    if (e.code === 'KeyA' && key.length === 1 && key.normalize('NFD')[0] !== 'a') return TOOL_KEY_UP;
 
     const code = e.code && e.code !== 'Unidentified' ? e.code : fallbackCode;
-    if (!isMoveCode(code)) return true;
-    if (!this.held.has(code)) this.dropLatestInferred();
+    const swallowed = !this.seenDown.delete(code) && code.startsWith('Key');
+    // The rewrite this press caused was credited to another key, unless this one was inferred correctly
+    if (swallowed && !this.held.has(code)) this.dropLatestInferred();
     this.held.delete(code);
     this.inferred.delete(code);
-    return true;
+    return { real: true, swallowedCode: swallowed ? code : '' };
   }
 
   private infer(code: string): void {

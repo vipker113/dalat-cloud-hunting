@@ -2,15 +2,32 @@ import { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { sampleGroundHeight, WORLD_CONSTANTS } from '@dalat/protocol';
-import { useGameStore } from '../store/gameStore';
+import { useGameStore, type QualityTier } from '../store/gameStore';
+import { TERRAIN_STRIDE } from './terrainGrid';
 import { getWorldVisual } from './worldData';
 
 const GRASS_MAP_RES = 256;
 const WORLD_HALF = WORLD_CONSTANTS.HALF_SIZE; // 450m
 const WORLD_SPAN = WORLD_HALF * 2; // 900m
-const GRASS_SECTOR_GRID = 4; // 4x4 world-snapped sectors for hardware frustum culling
-const SECTOR_SPAN = 15.5; // 4 x 15.5m = 62m dense velvety carpet (~10x higher blade density per m²!)
-const SECTOR_COUNT = GRASS_SECTOR_GRID * GRASS_SECTOR_GRID;
+/** Square of world-snapped sectors around the player; three.js skips the ones out of view */
+const SECTOR_GRID = 6;
+const SECTOR_SPAN = 15.5;
+const SECTOR_COUNT = SECTOR_GRID * SECTOR_GRID;
+const TUFTS_PER_SECTOR = 4200;
+const TIER_DENSITY: Record<QualityTier, number> = { high: 1, medium: 0.55, mobile: 0.24 };
+
+/**
+ * Grass gets sparser with distance while each blade gets wider, so the meadow reaches further with fewer triangles.
+ * The shader uses the same curve: a tuft is drawn while its rank is below the density at its distance.
+ */
+const THIN_FROM = 7;
+const THIN_TO = 30;
+const FAR_DENSITY = 0.14;
+/** Sectors hop when the player crosses half a sector, which must happen beyond the outer fade */
+const FADE_FROM = 27;
+const FADE_TO = (SECTOR_GRID / 2 - 0.5) * SECTOR_SPAN - 0.5;
+/** Sectors at least this far away use blades with fewer triangles */
+const SIMPLE_BLADES_FROM = 11;
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
@@ -21,15 +38,24 @@ function smoothstep(e0: number, e1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-function gaussian2D(x: number, z: number, cx: number, cz: number, rx: number, rz: number): number {
-  const dx = (x - cx) / rx;
-  const dz = (z - cz) / rz;
-  return Math.exp(-(dx * dx + dz * dz));
-}
-
 function seeded(n: number): number {
   const s = Math.sin(n * 127.1 + 311.7) * 43758.5453123;
   return s - Math.floor(s);
+}
+
+/** Terrain color at every grid point, so distant grass blends into the hillside behind it */
+function createTerrainColorTexture(): THREE.DataTexture {
+  const { colors } = getWorldVisual();
+  const data = new Uint8Array(TERRAIN_STRIDE * TERRAIN_STRIDE * 4);
+  for (let i = 0; i < data.length / 4; i++) {
+    // Square roots keep dark tones precise in 8 bits; the shader squares them again
+    for (let c = 0; c < 3; c++) data[i * 4 + c] = Math.round(Math.sqrt(colors[i * 3 + c]) * 255);
+  }
+  const tex = new THREE.DataTexture(data, TERRAIN_STRIDE, TERRAIN_STRIDE, THREE.RGBAFormat);
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 /** Ground height (R), growth density (G) and pink-meadow mask (B), baked by grassMapBuild.ts */
@@ -51,12 +77,11 @@ function createGrassTerrainTexture(): THREE.DataTexture {
 }
 
 /**
- * Builds an organic 3-blade alpine grass tussock (21 vertices, 15 triangles).
- * Slender natural blade widths (2.6cm base -> fine arched tip) fanned at asymmetric angles
- * eliminate thick "paper-triangle" silhouettes and deliver 3x lushness with zero extra instance attributes!
+ * A tuft of slender arched blades at uneven angles. `simple` drops the rearmost blade and the middle segments for
+ * tufts too far away to show their curve.
  */
-function createSingleGrassBladeGeometry(): THREE.BufferGeometry {
-  const specs: ReadonlyArray<{
+function createTuftGeometry(simple: boolean): THREE.BufferGeometry {
+  const specs: Array<{
     yaw: number;
     ox: number;
     oz: number;
@@ -70,13 +95,9 @@ function createSingleGrassBladeGeometry(): THREE.BufferGeometry {
     { yaw: -1.38, ox: -0.042, oz: 0.052, hScale: 0.68, archScale: 1.46, wScale: 0.88 },
   ];
 
-  const vertsPerBlade = 7;
-  const trisPerBlade = 5;
-  const positions = new Float32Array(specs.length * vertsPerBlade * 3);
-  const normals = new Float32Array(specs.length * vertsPerBlade * 3);
-  const indices = new Uint16Array(specs.length * trisPerBlade * 3);
+  if (simple) specs.length = 3;
 
-  const baseVerts: ReadonlyArray<[number, number, number]> = [
+  let baseVerts: Array<[number, number, number]> = [
     [-0.028, 0.0, 0.0],
     [0.028, 0.0, 0.0],
     [-0.021, 0.35, 0.055],
@@ -86,7 +107,7 @@ function createSingleGrassBladeGeometry(): THREE.BufferGeometry {
     [0.0, 0.95, 0.31],
   ];
 
-  const baseNorms: ReadonlyArray<[number, number, number]> = [
+  let baseNorms: Array<[number, number, number]> = [
     [-0.22, 0.42, 0.88],
     [0.22, 0.42, 0.88],
     [-0.18, 0.56, 0.81],
@@ -96,7 +117,19 @@ function createSingleGrassBladeGeometry(): THREE.BufferGeometry {
     [0.0, 0.9, 0.44],
   ];
 
-  const baseIdx = [0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4, 4, 5, 6];
+  let baseIdx = [0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4, 4, 5, 6];
+  if (simple) {
+    const kept = [0, 1, 4, 5, 6];
+    baseVerts = kept.map((v) => baseVerts[v]);
+    baseNorms = kept.map((v) => baseNorms[v]);
+    baseIdx = [0, 1, 2, 1, 3, 2, 2, 3, 4];
+  }
+
+  const vertsPerBlade = baseVerts.length;
+  const trisPerBlade = baseIdx.length / 3;
+  const positions = new Float32Array(specs.length * vertsPerBlade * 3);
+  const normals = new Float32Array(specs.length * vertsPerBlade * 3);
+  const indices = new Uint16Array(specs.length * trisPerBlade * 3);
 
   for (let b = 0; b < specs.length; b++) {
     const sp = specs[b];
@@ -140,7 +173,7 @@ function createSingleGrassBladeGeometry(): THREE.BufferGeometry {
 }
 
 const GRASS_VERT = /* glsl */ `
-  attribute vec4 aBladeInstance; // x: localOffsetX, y: localOffsetZ, z: rotYaw, w: scaleVar
+  attribute vec4 aBladeInstance; // offset x, offset z, yaw, random
 
   uniform sampler2D uGrassTerrainTex;
   uniform vec3 uFocusPos;
@@ -149,12 +182,24 @@ const GRASS_VERT = /* glsl */ `
   uniform vec2 uCamForwardXZ;
   uniform float uTime;
   uniform float uWindStrength;
+  uniform float uTierDensity;
+  uniform sampler2D uTerrainColorTex;
 
   varying float vBladeH;
   varying float vPinkMask;
   varying float vColorSeed;
   varying vec3 vWorldPos;
   varying vec3 vWorldNormal;
+  varying vec3 vTerrainColor;
+  varying float vFar;
+
+  void hide() {
+    gl_Position = vec4(2.0, 2.0, 2.0, 0.0);
+    vWorldPos = vec3(0.0);
+    vWorldNormal = vec3(0.0, 1.0, 0.0);
+    vTerrainColor = vec3(0.0);
+    vFar = 0.0;
+  }
 
   vec4 sampleGrassField(vec2 worldXZ) {
     vec2 uv = clamp((worldXZ + ${WORLD_HALF.toFixed(1)}) / ${WORLD_SPAN.toFixed(1)}, 0.001, 0.999);
@@ -165,52 +210,53 @@ const GRASS_VERT = /* glsl */ `
     vBladeH = clamp(position.y, 0.0, 1.0);
     vColorSeed = aBladeInstance.w;
 
-    // 1. World-snapped 21m x 21m sector tile origin + deterministic blade offset (zero blade swimming!)
+    vPinkMask = 0.0;
+
+    // Every sector shares one set of tufts; mirroring it per sector hides the repetition
     vec2 sectorCenterXZ = modelMatrix[3].xz;
-    vec2 cellXZ = sectorCenterXZ + aBladeInstance.xy;
+    vec2 sectorCell = floor(sectorCenterXZ / ${SECTOR_SPAN.toFixed(1)});
+    vec2 mirror = 1.0 - 2.0 * mod(sectorCell, 2.0);
+    vec2 cellXZ = sectorCenterXZ + aBladeInstance.xy * mirror;
 
-    // Fast horizontal camera-frustum cone culling: skip blades behind the camera before texture fetch!
+    // Skip tufts behind the camera before any texture is read
     vec2 fromCamXZ = cellXZ - uCamPos.xz;
-    float camDistSqXZ = dot(fromCamXZ, fromCamXZ);
-    if (camDistSqXZ > 16.0) {
-      float invCamDist = inversesqrt(camDistSqXZ);
-      if (dot(fromCamXZ * invCamDist, uCamForwardXZ) < -0.24) {
-        gl_Position = vec4(2.0, 2.0, 2.0, 0.0);
-        vWorldPos = vec3(0.0);
-        vWorldNormal = vec3(0.0, 1.0, 0.0);
-        return;
-      }
-    }
-
-    // Distance fade inside the 22.8m outer radius so sector hops at >=23.25m are 100% invisible
-    float focusDist = length(cellXZ - uFocusPos.xz);
-    float rimScale = 1.0 - smoothstep(15.2, 22.8, focusDist);
-    if (rimScale <= 0.01) {
-      gl_Position = vec4(2.0, 2.0, 2.0, 0.0);
-      vWorldPos = vec3(0.0);
-      vWorldNormal = vec3(0.0, 1.0, 0.0);
+    float camDistXZ = length(fromCamXZ);
+    if (camDistXZ > 4.0 && dot(fromCamXZ / camDistXZ, uCamForwardXZ) < -0.24) {
+      hide();
       return;
     }
+
+    float focusDist = length(cellXZ - uFocusPos.xz);
+    float density = uTierDensity * mix(1.0, ${FAR_DENSITY.toFixed(2)}, smoothstep(${THIN_FROM.toFixed(1)}, ${THIN_TO.toFixed(1)}, focusDist));
+    float rank = float(gl_InstanceID) / ${TUFTS_PER_SECTOR.toFixed(1)};
+    float grow = 1.0 - smoothstep(density * 0.8, density, rank);
+    float rimScale = (1.0 - smoothstep(${FADE_FROM.toFixed(1)}, ${FADE_TO.toFixed(1)}, focusDist)) * grow;
+    if (rimScale <= 0.01) {
+      hide();
+      return;
+    }
+    vFar = smoothstep(10.0, 32.0, focusDist);
 
     vec4 field = sampleGrassField(cellXZ);
     // Exact HalfFloat ground elevation (monotonic hardware LinearFilter — zero floating contour steps!)
     float groundY = field.r;
-    float density = field.g;
+    float growth = field.g;
     vPinkMask = field.b;
 
     // Cull cleanly on wooden decks, basalt trail cores, steep cliffs, and right against the camera lens
     float camLensDist = length(vec3(cellXZ.x, groundY + 0.18, cellXZ.y) - uCamPos);
     float lensClearMask = smoothstep(0.45, 1.55, camLensDist);
-    float activeMask = smoothstep(0.12, 0.38, density) * rimScale * lensClearMask;
+    float activeMask = smoothstep(0.12, 0.38, growth) * rimScale * lensClearMask;
     if (activeMask <= 0.01) {
-      gl_Position = vec4(2.0, 2.0, 2.0, 0.0);
-      vWorldPos = vec3(0.0);
-      vWorldNormal = vec3(0.0, 1.0, 0.0);
+      hide();
       return;
     }
+    vec3 terrainRoot = texture2D(uTerrainColorTex, (cellXZ + ${WORLD_HALF.toFixed(1)}) / ${WORLD_SPAN.toFixed(1)}).rgb;
+    vTerrainColor = terrainRoot * terrainRoot;
 
     float bladeHeight = (0.24 + aBladeInstance.w * 0.25 + vPinkMask * 0.14) * activeMask;
-    float bladeWidth = 0.88 + aBladeInstance.w * 0.34;
+    // Fewer, wider blades cover the same ground
+    float bladeWidth = (0.88 + aBladeInstance.w * 0.34) * clamp(inversesqrt(density), 1.0, 2.6);
 
     float c = cos(aBladeInstance.z);
     float s = sin(aBladeInstance.z);
@@ -245,7 +291,7 @@ const GRASS_VERT = /* glsl */ `
     vWorldPos = worldPos;
 
     vec3 rotN = vec3(normal.x * c - normal.z * s, normal.y, normal.x * s + normal.z * c);
-    vWorldNormal = normalize(mix(rotN, vec3(0.0, 1.0, 0.0), mix(0.64, 0.88, vBladeH)));
+    vWorldNormal = normalize(mix(rotN, vec3(0.0, 1.0, 0.0), mix(mix(0.64, 0.88, vBladeH), 1.0, vFar * 0.8)));
 
     gl_Position = projectionMatrix * viewMatrix * vec4(worldPos, 1.0);
   }
@@ -267,6 +313,8 @@ const GRASS_FRAG = /* glsl */ `
   varying float vColorSeed;
   varying vec3 vWorldPos;
   varying vec3 vWorldNormal;
+  varying vec3 vTerrainColor;
+  varying float vFar;
 
   float grassGrain(vec2 p) {
     vec2 i = floor(p);
@@ -302,6 +350,10 @@ const GRASS_FRAG = /* glsl */ `
     }
     vec3 albedo = mix(rootGreen, mix(midGreen, tipGreen, smoothstep(0.30, 0.96, vBladeH)), smoothstep(0.04, 0.54, vBladeH));
 
+    // Roots pick up the ground color; far tufts take it over completely so the edge of the grass is not visible
+    vec3 ground = vTerrainColor * (0.86 + 0.34 * vBladeH + 0.22 * vColorSeed);
+    albedo = mix(albedo, ground, mix(0.5 - 0.35 * vBladeH, 0.86, vFar));
+
     // Secret Hõm Cỏ Tuyết (frosty silver-dew before 05:15) -> Cỏ Hồng (rose-pink sunrise!)
     if (vPinkMask > 0.02) {
       vec3 snowTip = vec3(0.76, 0.85, 0.95);
@@ -317,8 +369,7 @@ const GRASS_FRAG = /* glsl */ `
     // Hemisphere + Direct Sun + Golden Subsurface Backlight Translucency!
     float ndl = clamp(dot(N, L) * 0.65 + 0.35, 0.0, 1.0);
     float camDist = length(vWorldPos - cameraPosition);
-    float distSoft = smoothstep(12.0, 22.8, camDist);
-    float rootAO = mix(mix(0.76, 0.92, distSoft), 1.0, smoothstep(0.0, 0.55, vBladeH));
+    float rootAO = mix(mix(0.66, 0.94, vFar), 1.0, smoothstep(0.0, 0.55, vBladeH));
     float forwardScatter = pow(clamp(dot(-V, L), 0.0, 1.0), 2.8) * vBladeH;
 
     vec3 ambient = mix(vec3(0.095, 0.125, 0.165), uHorizonColor * 0.48, 0.58) * mix(0.86, 1.04, cloudShadow);
@@ -350,42 +401,58 @@ const _cFog = new THREE.Color();
 const _camDir = new THREE.Vector3();
 const SECTOR_INDICES = Array.from({ length: SECTOR_COUNT }, (_, idx) => idx);
 
+/** Tufts in a random order, so that any leading part of the list still covers the sector evenly */
+function createTuftInstances(): THREE.InstancedBufferAttribute {
+  const data = new Float32Array(TUFTS_PER_SECTOR * 4);
+  const gridN = Math.ceil(Math.sqrt(TUFTS_PER_SECTOR));
+  const step = SECTOR_SPAN / gridN;
+  const order = Array.from({ length: TUFTS_PER_SECTOR }, (_, i) => i);
+  for (let i = order.length - 1; i > 0; i--) {
+    const k = Math.floor(seeded(i * 11 + 9) * (i + 1));
+    [order[i], order[k]] = [order[k], order[i]];
+  }
+  for (let i = 0; i < TUFTS_PER_SECTOR; i++) {
+    const cell = order[i];
+    data[i * 4] = ((cell % gridN) + seeded(cell * 3 + 1)) * step - SECTOR_SPAN * 0.5;
+    data[i * 4 + 1] = (Math.floor(cell / gridN) + seeded(cell * 3 + 2)) * step - SECTOR_SPAN * 0.5;
+    data[i * 4 + 2] = seeded(cell * 5 + 3) * Math.PI * 2;
+    data[i * 4 + 3] = seeded(cell * 7 + 5);
+  }
+  return new THREE.InstancedBufferAttribute(data, 4);
+}
+
+function createSectorGeometry(
+  simple: boolean,
+  instances: THREE.InstancedBufferAttribute
+): THREE.InstancedBufferGeometry {
+  const tuft = createTuftGeometry(simple);
+  const geo = new THREE.InstancedBufferGeometry();
+  geo.index = tuft.index;
+  geo.attributes.position = tuft.attributes.position;
+  geo.attributes.normal = tuft.attributes.normal;
+  geo.setAttribute('aBladeInstance', instances);
+  geo.instanceCount = TUFTS_PER_SECTOR;
+  // Covers the sector's diagonal plus the height difference across it
+  geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 16.5);
+  return geo;
+}
+
+/** Number of leading tufts that can be visible in a sector whose nearest point is `distance` away */
+function tuftsAtDistance(distance: number, tierDensity: number): number {
+  if (distance >= FADE_TO) return 0;
+  const density = tierDensity * (1 + (FAR_DENSITY - 1) * smoothstep(THIN_FROM, THIN_TO, distance));
+  return Math.min(TUFTS_PER_SECTOR, Math.ceil(density * TUFTS_PER_SECTOR));
+}
+
 export function HighlandMeadowGrass() {
   const qualityTier = useGameStore((s) => s.qualityTier);
-  const bladesPerSector =
-    qualityTier === 'high' ? 4200 : qualityTier === 'medium' ? 2100 : 850;
 
   const terrainTex = useMemo(() => createGrassTerrainTexture(), []);
-
-  const sectorInstancedGeo = useMemo(() => {
-    const baseBlade = createSingleGrassBladeGeometry();
-    const geo = new THREE.InstancedBufferGeometry();
-    geo.index = baseBlade.index;
-    geo.attributes.position = baseBlade.attributes.position;
-    geo.attributes.normal = baseBlade.attributes.normal;
-
-    const instData = new Float32Array(bladesPerSector * 4);
-    const gridN = Math.ceil(Math.sqrt(bladesPerSector));
-    const step = SECTOR_SPAN / gridN;
-
-    for (let i = 0; i < bladesPerSector; i++) {
-      const gx = i % gridN;
-      const gz = Math.floor(i / gridN);
-      const jx = (gx + seeded(i * 3 + 1)) * step - SECTOR_SPAN * 0.5;
-      const jz = (gz + seeded(i * 3 + 2)) * step - SECTOR_SPAN * 0.5;
-      instData[i * 4] = jx;
-      instData[i * 4 + 1] = jz;
-      instData[i * 4 + 2] = seeded(i * 5 + 3) * Math.PI * 2;
-      instData[i * 4 + 3] = seeded(i * 7 + 5);
-    }
-
-    geo.setAttribute('aBladeInstance', new THREE.InstancedBufferAttribute(instData, 4));
-    geo.instanceCount = bladesPerSector;
-    // Tight 15.5m x 15.5m sector bounding sphere (radius ~16.5m covers diagonal 10.96m + hill elevation delta)
-    geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 16.5);
-    baseBlade.dispose();
-    return geo;
-  }, [bladesPerSector]);
+  const terrainColorTex = useMemo(() => createTerrainColorTexture(), []);
+  const [detailedGeo, simpleGeo] = useMemo(() => {
+    const instances = createTuftInstances();
+    return [createSectorGeometry(false, instances), createSectorGeometry(true, instances)];
+  }, []);
 
   // Tier-independent: recreating this material on a quality change would recompile its shader mid-game
   const grassMat = useMemo(() => {
@@ -393,6 +460,8 @@ export function HighlandMeadowGrass() {
     return new THREE.ShaderMaterial({
       uniforms: {
         uGrassTerrainTex: { value: terrainTex },
+        uTerrainColorTex: { value: terrainColorTex },
+        uTierDensity: { value: 1 },
         uFocusPos: { value: new THREE.Vector3(-35, 135, 28) },
         uPlayerPos: { value: new THREE.Vector3(-35, 135, 28) },
         uCamPos: { value: new THREE.Vector3(-35, 135, 28) },
@@ -413,15 +482,20 @@ export function HighlandMeadowGrass() {
       side: THREE.DoubleSide,
       toneMapped: false,
     });
-  }, [terrainTex]);
+  }, [terrainTex, terrainColorTex]);
 
   useEffect(() => {
+    grassMat.uniforms.uTierDensity.value = TIER_DENSITY[qualityTier];
     grassMat.uniforms.uLinearHdrOutput.value = qualityTier === 'mobile' ? 0.0 : 1.0;
   }, [qualityTier, grassMat]);
 
-  useEffect(() => {
-    return () => sectorInstancedGeo.dispose();
-  }, [sectorInstancedGeo]);
+  useEffect(
+    () => () => {
+      detailedGeo.dispose();
+      simpleGeo.dispose();
+    },
+    [detailedGeo, simpleGeo]
+  );
 
   useEffect(() => {
     return () => grassMat.dispose();
@@ -430,11 +504,14 @@ export function HighlandMeadowGrass() {
   useEffect(() => {
     return () => {
       terrainTex.dispose();
+      terrainColorTex.dispose();
     };
-  }, [terrainTex]);
+  }, [terrainTex, terrainColorTex]);
 
   const sectorRefs = useRef<Array<THREE.Mesh | null>>([]);
-  const lastSnapKeyRef = useRef<string>('');
+  const lastSnapRef = useRef({ ix: NaN, iz: NaN });
+  /** Per sector: tufts to draw this frame, read right before it is drawn because sectors share geometry */
+  const tuftCounts = useRef(new Int32Array(SECTOR_COUNT));
 
   useFrame(({ clock, camera, scene }) => {
     const st = useGameStore.getState();
@@ -458,25 +535,28 @@ export function HighlandMeadowGrass() {
       u.uCamForwardXZ.value.set(_camDir.x / fwdLen, _camDir.z / fwdLen);
     }
 
-    // Snap 4x4 sector tile origins to world grid so Three.js frustum-culls ~70% of off-camera grass sectors!
-    const baseIx = Math.round(u.uFocusPos.value.x / SECTOR_SPAN) - 2;
-    const baseIz = Math.round(u.uFocusPos.value.z / SECTOR_SPAN) - 2;
-    const snapKey = `${baseIx}:${baseIz}`;
-    if (snapKey !== lastSnapKeyRef.current) {
-      lastSnapKeyRef.current = snapKey;
-      for (let gz = 0; gz < GRASS_SECTOR_GRID; gz++) {
-        for (let gx = 0; gx < GRASS_SECTOR_GRID; gx++) {
-          const idx = gz * GRASS_SECTOR_GRID + gx;
-          const m = sectorRefs.current[idx];
-          if (!m) continue;
-          const cx = (baseIx + gx + 0.5) * SECTOR_SPAN;
-          const cz = (baseIz + gz + 0.5) * SECTOR_SPAN;
-          const cy = sampleGroundHeight(cx, cz);
-          // Skip entire sector if completely submerged in deep valley below grass altitude line
-          m.visible = cy > 62.0;
-          m.position.set(cx, cy, cz);
-        }
-      }
+    const focusX = u.uFocusPos.value.x;
+    const focusZ = u.uFocusPos.value.z;
+    const baseIx = Math.round(focusX / SECTOR_SPAN) - SECTOR_GRID / 2;
+    const baseIz = Math.round(focusZ / SECTOR_SPAN) - SECTOR_GRID / 2;
+    const snap = lastSnapRef.current;
+    const hopped = baseIx !== snap.ix || baseIz !== snap.iz;
+    snap.ix = baseIx;
+    snap.iz = baseIz;
+    for (let idx = 0; idx < SECTOR_COUNT; idx++) {
+      const mesh = sectorRefs.current[idx];
+      if (!mesh) continue;
+      const cx = (baseIx + (idx % SECTOR_GRID) + 0.5) * SECTOR_SPAN;
+      const cz = (baseIz + Math.floor(idx / SECTOR_GRID) + 0.5) * SECTOR_SPAN;
+      if (hopped) mesh.position.set(cx, sampleGroundHeight(cx, cz), cz);
+      const dx = Math.max(0, Math.abs(focusX - cx) - SECTOR_SPAN / 2);
+      const dz = Math.max(0, Math.abs(focusZ - cz) - SECTOR_SPAN / 2);
+      const distance = Math.hypot(dx, dz);
+      const count = tuftsAtDistance(distance, u.uTierDensity.value);
+      tuftCounts.current[idx] = count;
+      // No grass grows below this height
+      mesh.visible = count > 0 && mesh.position.y > 62;
+      mesh.geometry = distance < SIMPLE_BLADES_FROM ? detailedGeo : simpleGeo;
     }
 
     u.uSunDir.value.set(atmo.sunDirection[0], atmo.sunDirection[1], atmo.sunDirection[2]).normalize();
@@ -504,11 +584,14 @@ export function HighlandMeadowGrass() {
           key={idx}
           ref={(el) => {
             sectorRefs.current[idx] = el;
-            // Reset snap key on remount so sector world positions populate on next frame
-            if (el) lastSnapKeyRef.current = '';
+            // Place new sectors on the next frame
+            if (el) lastSnapRef.current.ix = NaN;
+          }}
+          onBeforeRender={(_gl, _scene, _camera, geometry) => {
+            (geometry as THREE.InstancedBufferGeometry).instanceCount = tuftCounts.current[idx];
           }}
           name={`GrassSector_${idx}`}
-          geometry={sectorInstancedGeo}
+          geometry={detailedGeo}
           material={grassMat}
           frustumCulled
         />

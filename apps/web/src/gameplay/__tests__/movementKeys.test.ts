@@ -130,17 +130,29 @@ describe('MovementKeyTracker', () => {
     press('d');
     wait();
     down('KeyA', '\u202f');
-    expect(up('KeyA', '\u202f')).toBe(false);
+    expect(up('KeyA', '\u202f').real).toBe(false);
     down('Backspace', 'Backspace');
-    expect(up('Backspace', 'Backspace')).toBe(false);
+    expect(up('Backspace', 'Backspace').real).toBe(false);
     down('KeyA', 'đ');
-    expect(up('KeyA', 'đ')).toBe(false);
-    expect(release('d')).toBe(true);
+    expect(up('KeyA', 'đ').real).toBe(false);
+    expect(release('d').real).toBe(true);
   });
 
   test('clear releases everything', () => {
     openKey(0, 'ư');
     keys.clear();
     expect(heldNow()).toBe('');
+  });
+
+  test('a letter swallowed by the typing tool is reported once on keyup', () => {
+    press('a');
+    wait();
+    openKey(1, 'ạ'); // J was pressed: only the rewrite arrives
+    expect(up('KeyJ', 'j')).toEqual({ real: true, swallowedCode: 'KeyJ' });
+    expect(heldNow()).toBe('A');
+    expect(up('KeyJ', 'j').swallowedCode).toBe('KeyJ');
+    down('KeyJ', 'j');
+    expect(up('KeyJ', 'j').swallowedCode).toBe('');
+    expect(release('a')).toEqual({ real: true, swallowedCode: '' });
   });
 });

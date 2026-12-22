@@ -41,7 +41,7 @@ import {
   triggerGuitarChord,
 } from '../gameplay/interactions';
 import { useNetController } from '../gameplay/netBridge';
-import { UIOverlayModal, useGameStore } from '../store/gameStore';
+import { InteractPrompt, UIOverlayModal, useGameStore } from '../store/gameStore';
 import { HeldPropThumbnail, VisualChoiceCard } from './GarmentAndPropThumbnail';
 import { GLASS_PILL_STYLE, UI_COLORS, UI_FONTS } from './uiStyles';
 import { useViewportLayout } from './useViewportLayout';
@@ -95,20 +95,236 @@ function formatSunriseCountdown(sec: number, compact: boolean): string {
   return m > 0 ? `${m}p ${String(rem).padStart(2, '0')}s` : `${rem}s`;
 }
 
+/** Clock, sunrise countdown, weather and warmth. Separate because these numbers change every second. */
+function HorizonPill({
+  isMobileLayout,
+  isCompactMobile,
+  ultraCompactTop,
+  onOpen,
+}: {
+  isMobileLayout: boolean;
+  isCompactMobile: boolean;
+  ultraCompactTop: boolean;
+  onOpen: () => void;
+}) {
+  const timeLabel = useGameStore((s) => s.atmosphere.timeLabel);
+  const weatherLabel = useGameStore((s) => s.atmosphere.weatherLabel);
+  const tempRoundedC = useGameStore((s) => Math.round(s.atmosphere.temperatureC));
+  const isSunriseWindow = useGameStore((s) => s.atmosphere.isSunriseWindow);
+  const warmthRemainingSec = useGameStore((s) => Math.max(0, Math.floor(s.warmthRemainingSec)));
+  const [altitudeASL, setAltitudeASL] = useState(() =>
+    gameYToASL(useGameStore.getState().localTransient.y)
+  );
+  const [sunriseCountdownSec, setSunriseCountdownSec] = useState(() =>
+    computeNextSunriseSeconds(useGameStore.getState().serverTimeOffsetMs)
+  );
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const st = useGameStore.getState();
+      setAltitudeASL(gameYToASL(st.localTransient.y));
+      setSunriseCountdownSec(computeNextSunriseSeconds(st.serverTimeOffsetMs));
+    }, 500);
+    return () => clearInterval(timer);
+  }, []);
+
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      title="Mở Bầu trời, Giờ săn mây & Cài đặt"
+      data-testid="hud-horizon-pill"
+      className="dalat-glass-btn"
+      style={{
+        ...GLASS_PILL_STYLE,
+        minHeight: '44px',
+        minWidth: '44px',
+        borderRadius: '999px',
+        padding: isCompactMobile ? '6px 9px' : ultraCompactTop ? '6px 10px' : '6px 13px',
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: isCompactMobile ? '5px' : ultraCompactTop ? '6px' : '8px',
+        fontSize: '12px',
+        maxWidth: '100%',
+        boxSizing: 'border-box',
+      }}
+    >
+      <span style={{ fontFamily: UI_FONTS.mono, color: UI_COLORS.warmAmber, fontWeight: 600, whiteSpace: 'nowrap' }}>
+        {timeLabel}
+      </span>
+
+      {!isCompactMobile && <span style={{ opacity: 0.35 }}>•</span>}
+
+      {/* Live Sunrise Countdown */}
+      <span
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '4px',
+          color: isSunriseWindow ? '#FFD59E' : UI_COLORS.cream,
+          fontWeight: isSunriseWindow ? 600 : 500,
+          whiteSpace: 'nowrap',
+        }}
+      >
+        <Sunrise size={13} strokeWidth={2} style={{ color: UI_COLORS.warmAmber, flexShrink: 0 }} />
+        <span>
+          {isSunriseWindow
+            ? isCompactMobile
+              ? 'Mây!'
+              : 'Bình minh!'
+            : `${formatSunriseCountdown(sunriseCountdownSec, isMobileLayout)}`}
+        </span>
+      </span>
+
+      {!ultraCompactTop && (
+        <>
+          <span style={{ opacity: 0.35 }}>•</span>
+          <span style={{ fontFamily: UI_FONTS.mono, whiteSpace: 'nowrap' }}>
+            {tempRoundedC}°C
+          </span>
+        </>
+      )}
+
+      {!isMobileLayout && (
+        <>
+          <span style={{ opacity: 0.35 }}>•</span>
+          <span style={{ fontFamily: UI_FONTS.mono, whiteSpace: 'nowrap' }}>
+            {altitudeASL.toLocaleString('en-US')}m
+          </span>
+          <span style={{ opacity: 0.35 }}>•</span>
+          <span style={{ color: UI_COLORS.mistText, whiteSpace: 'nowrap' }}>
+            {weatherLabel}
+          </span>
+        </>
+      )}
+
+      {warmthRemainingSec > 0 && !ultraCompactTop && (
+        <span
+          title="Hơi ấm cao nguyên: +12% tốc độ bước chạy & giữ ấm hơi thở"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '4px',
+            padding: '2px 7px',
+            borderRadius: '999px',
+            background: 'rgba(236, 154, 108, 0.24)',
+            border: '1px solid rgba(243, 195, 130, 0.44)',
+            color: UI_COLORS.warmAmber,
+            fontFamily: UI_FONTS.mono,
+            fontSize: '12px',
+          }}
+        >
+          <Coffee size={12} strokeWidth={2} />
+          <span>{formatWarmthTimer(warmthRemainingSec)}</span>
+        </span>
+      )}
+    </button>
+  );
+}
+
+/** "Press E" pill next to the nearest usable object; InteractableBeacons3D moves it every frame */
+function WorldPromptPill({
+  showKeycaps,
+  onActivate,
+}: {
+  showKeycaps: boolean;
+  onActivate: (prompt: InteractPrompt) => void;
+}) {
+  const nearbyPrompt = useGameStore((s) => s.nearbyPrompt);
+  const reducedMotion = useGameStore((s) => s.reducedMotion);
+  if (!nearbyPrompt) return null;
+  return (
+    <button
+      id="dalat-world-interact-pill"
+      type="button"
+      data-testid="world-interact-prompt"
+      data-ui-overlay="true"
+      onTouchStart={(e) => e.stopPropagation()}
+      onClick={() => onActivate(nearbyPrompt)}
+      className="dalat-glass-btn"
+      style={{
+        ...GLASS_PILL_STYLE,
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        transform: 'translate3d(50vw, calc(var(--dl-vh, 100vh) - 86px), 0) translate(-50%, -100%)',
+        minHeight: '44px',
+        minWidth: '44px',
+        padding: '7px 14px 7px 10px',
+        borderRadius: '999px',
+        border: '1px solid rgba(243, 195, 130, 0.56)',
+        boxShadow: '0 10px 28px rgba(8, 12, 22, 0.52), 0 0 18px rgba(243, 195, 130, 0.2)',
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: '9px',
+        pointerEvents: 'auto',
+        fontFamily: UI_FONTS.sans,
+        maxWidth: 'calc(100vw - 20px)',
+        boxSizing: 'border-box',
+        willChange: 'transform',
+        transition: reducedMotion ? 'none' : 'background 160ms ease, border-color 160ms ease',
+        zIndex: 32,
+      }}
+    >
+      <span
+        style={{
+          padding: '3px 8px',
+          borderRadius: '999px',
+          background: 'rgba(243, 195, 130, 0.24)',
+          border: '1px solid rgba(243, 195, 130, 0.55)',
+          color: UI_COLORS.warmAmber,
+          fontFamily: showKeycaps ? UI_FONTS.mono : UI_FONTS.sans,
+          fontSize: '12px',
+          fontWeight: 700,
+          whiteSpace: 'nowrap',
+        }}
+      >
+        {showKeycaps ? '[E]' : 'Chạm'}
+      </span>
+      <span
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'flex-start',
+          textAlign: 'left',
+          minWidth: 0,
+        }}
+      >
+        <span
+          style={{
+            fontSize: '12.5px',
+            fontWeight: 600,
+            color: UI_COLORS.cream,
+            lineHeight: 1.25,
+          }}
+        >
+          {nearbyPrompt.label}
+        </span>
+        {nearbyPrompt.sublabel && (
+          <span
+            style={{
+              fontSize: '12px',
+              color: UI_COLORS.mistText,
+              lineHeight: 1.2,
+            }}
+          >
+            {nearbyPrompt.sublabel}
+          </span>
+        )}
+      </span>
+    </button>
+  );
+}
+
 export function DiegeticHUD({ net: propNet }: { net?: IMultiplayerController }) {
   const net = useNetController(propNet);
   const { isMobileLayout, isCompactMobile, showKeycaps, width } = useViewportLayout();
 
-  const timeLabel = useGameStore((s) => s.atmosphere.timeLabel);
-  const weatherLabel = useGameStore((s) => s.atmosphere.weatherLabel);
-  const tempRoundedC = useGameStore((s) => Math.round(s.atmosphere.temperatureC));
   const isSunriseWindow = useGameStore((s) => s.atmosphere.isSunriseWindow);
   const phaseTitle = useGameStore((s) => s.atmosphere.phaseTitle);
   const rawPhase = useGameStore((s) => (s.atmosphere as { phase?: string }).phase ?? '');
   const overrideGameHour = useGameStore((s) => s.overrideGameHour);
   const overrideWeather = useGameStore((s) => s.overrideWeather);
-  const serverTimeOffsetMs = useGameStore((s) => s.serverTimeOffsetMs);
-  const warmthRemainingSec = useGameStore((s) => Math.max(0, Math.floor(s.warmthRemainingSec)));
   const roomCode = useGameStore((s) => s.roomCode);
   const connected = useGameStore((s) => s.connected);
   const connecting = useGameStore((s) => s.connecting);
@@ -131,7 +347,6 @@ export function DiegeticHUD({ net: propNet }: { net?: IMultiplayerController }) 
     return Boolean(sc && !sc.passengerSessionId);
   });
   const activeModal = useGameStore((s) => s.activeModal);
-  const nearbyPrompt = useGameStore((s) => s.nearbyPrompt);
   const reducedMotion = useGameStore((s) => s.reducedMotion);
   const nearbyPeer = useGameStore((s) => s.nearbyPeer);
   const selectedPeerSessionId = useGameStore((s) => s.selectedPeerSessionId);
@@ -157,13 +372,7 @@ export function DiegeticHUD({ net: propNet }: { net?: IMultiplayerController }) 
   const showToast = useGameStore((s) => s.showToast);
   const recordUXEvent = useGameStore((s) => s.recordUXEvent);
 
-  const [altitudeASL, setAltitudeASL] = useState<number>(() =>
-    gameYToASL(useGameStore.getState().localTransient.y)
-  );
   const [nearCampfire, setNearCampfire] = useState<boolean>(false);
-  const [sunriseCountdownSec, setSunriseCountdownSec] = useState<number>(() =>
-    computeNextSunriseSeconds(serverTimeOffsetMs)
-  );
   const [chatText, setChatText] = useState('');
   const [chatCooldownHint, setChatCooldownHint] = useState<string | null>(null);
   const [emoteTrayOpen, setEmoteTrayOpen] = useState(false);
@@ -227,16 +436,11 @@ export function DiegeticHUD({ net: propNet }: { net?: IMultiplayerController }) 
     }
   }, [chatOpen, chatHistory.length, reducedMotion]);
 
-  // Poll live altitude, campfire proximity & sunrise countdown gently at 1 Hz / 2 Hz
+  // Campfire proximity, checked twice a second
   useEffect(() => {
     const timer = setInterval(() => {
-      const st = useGameStore.getState();
-      const lt = st.localTransient;
-      const nextAlt = gameYToASL(lt.y);
-      setAltitudeASL((prev) => (prev !== nextAlt ? nextAlt : prev));
-      const nextCamp = isNearCampfireStage(lt.x, lt.z);
-      setNearCampfire((prev) => (prev !== nextCamp ? nextCamp : prev));
-      setSunriseCountdownSec(computeNextSunriseSeconds(st.serverTimeOffsetMs));
+      const { x, z } = useGameStore.getState().localTransient;
+      setNearCampfire(isNearCampfireStage(x, z));
     }, 500);
     return () => clearInterval(timer);
   }, []);
@@ -507,86 +711,8 @@ export function DiegeticHUD({ net: propNet }: { net?: IMultiplayerController }) 
       }}
     >
       {/* WORLD-PROJECTED INTERACT PROMPT PILL (Positioned at 60Hz by InteractableBeacons3D, safely rendered in react-dom) */}
-      {nearbyPrompt && activeModal === 'none' && !chatOpen && !seatedBenchId && (
-        <button
-          id="dalat-world-interact-pill"
-          type="button"
-          data-testid="world-interact-prompt"
-          data-ui-overlay="true"
-          onTouchStart={(e) => e.stopPropagation()}
-          onClick={() => executeInteractPrompt(nearbyPrompt, net)}
-          className="dalat-glass-btn"
-          style={{
-            ...GLASS_PILL_STYLE,
-            position: 'absolute',
-            top: 0,
-            left: 0,
-            transform: 'translate3d(50vw, calc(var(--dl-vh, 100vh) - 86px), 0) translate(-50%, -100%)',
-            minHeight: '44px',
-            minWidth: '44px',
-            padding: '7px 14px 7px 10px',
-            borderRadius: '999px',
-            border: '1px solid rgba(243, 195, 130, 0.56)',
-            boxShadow: '0 10px 28px rgba(8, 12, 22, 0.52), 0 0 18px rgba(243, 195, 130, 0.2)',
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '9px',
-            pointerEvents: 'auto',
-            fontFamily: UI_FONTS.sans,
-            maxWidth: 'calc(100vw - 20px)',
-            boxSizing: 'border-box',
-            willChange: 'transform',
-            transition: reducedMotion ? 'none' : 'background 160ms ease, border-color 160ms ease',
-            zIndex: 32,
-          }}
-        >
-          <span
-            style={{
-              padding: '3px 8px',
-              borderRadius: '999px',
-              background: 'rgba(243, 195, 130, 0.24)',
-              border: '1px solid rgba(243, 195, 130, 0.55)',
-              color: UI_COLORS.warmAmber,
-              fontFamily: showKeycaps ? UI_FONTS.mono : UI_FONTS.sans,
-              fontSize: '12px',
-              fontWeight: 700,
-              whiteSpace: 'nowrap',
-            }}
-          >
-            {showKeycaps ? '[E]' : 'Chạm'}
-          </span>
-          <span
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'flex-start',
-              textAlign: 'left',
-              minWidth: 0,
-            }}
-          >
-            <span
-              style={{
-                fontSize: '12.5px',
-                fontWeight: 600,
-                color: UI_COLORS.cream,
-                lineHeight: 1.25,
-              }}
-            >
-              {nearbyPrompt.label}
-            </span>
-            {nearbyPrompt.sublabel && (
-              <span
-                style={{
-                  fontSize: '12px',
-                  color: UI_COLORS.mistText,
-                  lineHeight: 1.2,
-                }}
-              >
-                {nearbyPrompt.sublabel}
-              </span>
-            )}
-          </span>
-        </button>
+      {activeModal === 'none' && !chatOpen && !seatedBenchId && (
+        <WorldPromptPill showKeycaps={showKeycaps} onActivate={(prompt) => executeInteractPrompt(prompt, net)} />
       )}
 
       {/* COORDINATED SAFE-AREA TOP BAR (Zero Left/Right Collision on 320px-1440px) */}
@@ -621,96 +747,12 @@ export function DiegeticHUD({ net: propNet }: { net?: IMultiplayerController }) 
             pointerEvents: 'auto',
           }}
         >
-          <button
-            type="button"
-            onClick={() => toggleModal('settings')}
-            title="Mở Bầu trời, Giờ săn mây & Cài đặt"
-            data-testid="hud-horizon-pill"
-            className="dalat-glass-btn"
-            style={{
-              ...GLASS_PILL_STYLE,
-              minHeight: '44px',
-              minWidth: '44px',
-              borderRadius: '999px',
-              padding: isCompactMobile ? '6px 9px' : ultraCompactTop ? '6px 10px' : '6px 13px',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: isCompactMobile ? '5px' : ultraCompactTop ? '6px' : '8px',
-              fontSize: '12px',
-              maxWidth: '100%',
-              boxSizing: 'border-box',
-            }}
-          >
-            <span style={{ fontFamily: UI_FONTS.mono, color: UI_COLORS.warmAmber, fontWeight: 600, whiteSpace: 'nowrap' }}>
-              {timeLabel}
-            </span>
-
-            {!isCompactMobile && <span style={{ opacity: 0.35 }}>•</span>}
-
-            {/* Live Sunrise Countdown */}
-            <span
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '4px',
-                color: isSunriseWindow ? '#FFD59E' : UI_COLORS.cream,
-                fontWeight: isSunriseWindow ? 600 : 500,
-                whiteSpace: 'nowrap',
-              }}
-            >
-              <Sunrise size={13} strokeWidth={2} style={{ color: UI_COLORS.warmAmber, flexShrink: 0 }} />
-              <span>
-                {isSunriseWindow
-                  ? isCompactMobile
-                    ? 'Mây!'
-                    : 'Bình minh!'
-                  : `${formatSunriseCountdown(sunriseCountdownSec, isMobileLayout)}`}
-              </span>
-            </span>
-
-            {!ultraCompactTop && (
-              <>
-                <span style={{ opacity: 0.35 }}>•</span>
-                <span style={{ fontFamily: UI_FONTS.mono, whiteSpace: 'nowrap' }}>
-                  {tempRoundedC}°C
-                </span>
-              </>
-            )}
-
-            {!isMobileLayout && (
-              <>
-                <span style={{ opacity: 0.35 }}>•</span>
-                <span style={{ fontFamily: UI_FONTS.mono, whiteSpace: 'nowrap' }}>
-                  {altitudeASL.toLocaleString('en-US')}m
-                </span>
-                <span style={{ opacity: 0.35 }}>•</span>
-                <span style={{ color: UI_COLORS.mistText, whiteSpace: 'nowrap' }}>
-                  {weatherLabel}
-                </span>
-              </>
-            )}
-
-            {warmthRemainingSec > 0 && !ultraCompactTop && (
-              <span
-                title="Hơi ấm cao nguyên: +12% tốc độ bước chạy & giữ ấm hơi thở"
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '4px',
-                  padding: '2px 7px',
-                  borderRadius: '999px',
-                  background: 'rgba(236, 154, 108, 0.24)',
-                  border: '1px solid rgba(243, 195, 130, 0.44)',
-                  color: UI_COLORS.warmAmber,
-                  fontFamily: UI_FONTS.mono,
-                  fontSize: '12px',
-                }}
-              >
-                <Coffee size={12} strokeWidth={2} />
-                <span>{formatWarmthTimer(warmthRemainingSec)}</span>
-              </span>
-            )}
-          </button>
+          <HorizonPill
+            isMobileLayout={isMobileLayout}
+            isCompactMobile={isCompactMobile}
+            ultraCompactTop={ultraCompactTop}
+            onOpen={() => toggleModal('settings')}
+          />
 
           {/* Local Preview Active Reset Chip (UX-13) */}
           {hasLocalOverride && (

@@ -20,6 +20,7 @@ import {
 } from '@dalat/protocol';
 import { finishLoadStep } from '../loading/loadProgress';
 import { useGameStore, whenSceneReady } from '../store/gameStore';
+import { attachAvatarLod, AvatarLodState, joinLodIndices, pickAvatarLod } from './avatarLod';
 import { readLiveScooterPoses } from './SuperCub50Vehicle';
 import {
   buildEyewearGroup,
@@ -62,10 +63,10 @@ export interface HighlandAvatarProps {
 }
 
 const ALL_HIKER_GLB_URLS = [
-  '/assets/models/hiker_f_adventurer.glb?v=rpm2',
-  '/assets/models/hiker_f_casual.glb?v=rpm2',
-  '/assets/models/hiker_m_jacket.glb?v=rpm2',
-  '/assets/models/hiker_m_sweater.glb?v=rpm2',
+  '/assets/models/hiker_f_adventurer.glb?v=rpm3',
+  '/assets/models/hiker_f_casual.glb?v=rpm3',
+  '/assets/models/hiker_m_jacket.glb?v=rpm3',
+  '/assets/models/hiker_m_sweater.glb?v=rpm3',
 ] as const;
 
 const HIKER_ANIMATIONS_URL = '/assets/models/hiker_animations.glb?v=rpm2';
@@ -93,6 +94,7 @@ function getAvatarGltfLoader(): Promise<GLTFLoader> {
 }
 
 const IDENTITY_MAT4 = new THREE.Matrix4();
+const _avatarPos = new THREE.Vector3();
 
 /**
  * Normalizes a Meshopt-quantized multi-skin Ready Player Me GLTF scene once at load time:
@@ -204,6 +206,7 @@ export function loadMasterHikerGroup(url: string): Promise<THREE.Group | null> {
       const loader = await getAvatarGltfLoader();
       const gltf = await loader.loadAsync(url);
       normalizeMasterHikerScene(gltf.scene);
+      joinLodIndices(gltf);
       return gltf.scene;
     } catch {
       masterHikerCache.delete(url);
@@ -528,6 +531,7 @@ interface ClonedHikerRig {
   chestBone: THREE.Object3D | null;
   headBone: THREE.Object3D | null;
   fingerRBones: Array<{ bone: THREE.Object3D; gripQuat: THREE.Quaternion }>;
+  lod: AvatarLodState;
 }
 
 export function applyOutfitToClonedHiker(
@@ -571,9 +575,6 @@ export function applyOutfitToClonedHiker(
       const mesh = obj as THREE.Mesh;
       mesh.castShadow = true;
       mesh.receiveShadow = true;
-      if ((mesh as THREE.SkinnedMesh).isSkinnedMesh) {
-        mesh.frustumCulled = false;
-      }
 
       if (!mesh.userData.origMaterials) {
         mesh.userData.origMaterials = Array.isArray(mesh.material)
@@ -859,6 +860,7 @@ export function HighlandAvatar({
         chestBone,
         headBone,
         fingerRBones,
+        lod: attachAvatarLod(cloned),
       };
 
       if (cancelled) {
@@ -953,6 +955,16 @@ export function HighlandAvatar({
 
     const rawStep = Math.min(rawDt, 0.06);
     const cs = clockStateRef.current;
+
+    if (rigState && rootNode) {
+      _avatarPos.setFromMatrixPosition(rootNode.matrixWorld);
+      const isLightTier = useGameStore.getState().qualityTier === 'mobile';
+      rigState.lod.level = pickAvatarLod(
+        _avatarPos.distanceTo(camera.position),
+        isLightTier,
+        rigState.lod.level
+      );
+    }
 
     if (!isLocal && rootNode && rootNode.parent) {
       const pPos = rootNode.parent.position;
