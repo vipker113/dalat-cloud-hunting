@@ -13,6 +13,8 @@ import {
   TRAIL_SEGMENTS,
 } from '@dalat/protocol';
 import { finishLoadStep } from '../loading/loadProgress';
+import { lighting } from '../environment/lighting';
+import { getNoiseTexture } from '../environment/noiseTexture';
 import { useGameStore } from '../store/gameStore';
 import {
   getDeterministicPinesAndLanterns,
@@ -663,9 +665,9 @@ function buildLangbiangVistaGeometry(): THREE.BufferGeometry {
   geo.computeVertexNormals();
 
   const colors = new Float32Array(pos.count * 3);
-  const cBase = new THREE.Color('#2B3F5E');
-  const cMid = new THREE.Color('#425D82');
-  const cPeak = new THREE.Color('#667EA6');
+  const cBase = new THREE.Color('#2C4A3C');
+  const cMid = new THREE.Color('#3C5C48');
+  const cPeak = new THREE.Color('#6E7C66');
   const cTmp = new THREE.Color();
 
   for (let i = 0; i < pos.count; i++) {
@@ -899,6 +901,8 @@ export function HighlandFoliageAndProps() {
       uSunDir: { value: new THREE.Vector3(0.85, 0.22, 0.1) },
       uSunColor: { value: new THREE.Color('#FFD29D') },
       uSunIntensity: { value: 1.4 },
+      uHazeColor: { value: new THREE.Color('#B8DCFA') },
+      uNoiseTex: { value: getNoiseTexture() },
     }),
     []
   );
@@ -1722,14 +1726,37 @@ export function HighlandFoliageAndProps() {
       metalness: 0.0,
     });
 
-    const langbiangMat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.95,
-      metalness: 0.0,
-      fog: false,
-      emissive: new THREE.Color('#384B6E'),
-      emissiveIntensity: 0.38,
-    });
+    // Seen through a kilometre of air: ridges keep some forest color, valleys sink into the haze
+    const langbiangMat = new THREE.MeshLambertMaterial({ vertexColors: true, fog: false });
+    langbiangMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uHazeColor = foliageUniforms.uHazeColor;
+      shader.uniforms.uNoiseTex = foliageUniforms.uNoiseTex;
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vHill;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvHill = position;');
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          varying vec3 vHill;
+          uniform vec3 uHazeColor;
+          uniform sampler2D uNoiseTex;`
+        )
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+          float woods = texture2D(uNoiseTex, vHill.xz * 0.009).r;
+          float gullies = texture2D(uNoiseTex, vec2(vHill.x * 0.013, vHill.y * 0.0035)).g;
+          diffuseColor.rgb *= 0.55 + 0.7 * woods + 0.45 * gullies;`
+        )
+        .replace(
+          '#include <opaque_fragment>',
+          `float air = mix(0.9, 0.44, smoothstep(20.0, 330.0, vHill.y + 40.0 * gullies));
+          outgoingLight = mix(outgoingLight, uHazeColor, air);
+          #include <opaque_fragment>`
+        );
+    };
+    langbiangMat.customProgramCacheKey = () => 'dalat-langbiang-v2';
 
     return {
       pineTrunkMat,
@@ -1805,11 +1832,9 @@ export function HighlandFoliageAndProps() {
     foliageUniforms.uTime.value = t;
     foliageUniforms.uWindStrength.value +=
       (atmo.windStrength - foliageUniforms.uWindStrength.value) * lerpRate;
-    foliageUniforms.uSunDir.value
-      .set(atmo.sunDirection[0], atmo.sunDirection[1], atmo.sunDirection[2])
-      .normalize();
-    foliageUniforms.uSunColor.value.set(atmo.sunLightHex);
-    foliageUniforms.uSunIntensity.value = atmo.sunIntensity;
+    foliageUniforms.uSunDir.value.copy(lighting.keyDirection);
+    foliageUniforms.uSunColor.value.copy(lighting.keyColor);
+    foliageUniforms.uSunIntensity.value = lighting.keyIntensity * 0.6;
 
     const gh = atmo.gameHour;
     const targetPink = gh >= 5.15 && gh <= 18.2 ? smoothstep(5.12, 5.48, gh) : 0.0;
@@ -1821,7 +1846,7 @@ export function HighlandFoliageAndProps() {
     materials.greenhouseMat.emissiveIntensity +=
       (targetGhEmissive - materials.greenhouseMat.emissiveIntensity) * lerpRate;
 
-    materials.langbiangMat.emissive.set(atmo.fogHex).multiplyScalar(0.55);
+    foliageUniforms.uHazeColor.value.copy(lighting.horizonColor).lerp(lighting.fogColor, 0.6);
 
     const lanternFactor =
       gh < 5.45
@@ -1866,7 +1891,7 @@ export function HighlandFoliageAndProps() {
         customDepthMaterial={materials.pineCanopyDepthMat}
         castShadow
         receiveShadow
-        shadowCullRadius={105}
+        shadowCullRadius={260}
       />
       <SectoredInstancedGroup
         name="PineB_Trunks"
@@ -1884,7 +1909,7 @@ export function HighlandFoliageAndProps() {
         customDepthMaterial={materials.pineCanopyDepthMat}
         castShadow
         receiveShadow
-        shadowCullRadius={105}
+        shadowCullRadius={260}
       />
 
       {/* Poly Haven CC0 Botanical Ferns, Shrubs & Quaternius Mossy Rocks (5x5 frustum-culled sectors) */}

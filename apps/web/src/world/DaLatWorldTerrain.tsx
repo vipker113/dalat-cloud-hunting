@@ -1,6 +1,9 @@
 import { useEffect, useMemo } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
+import { getLampMap, LAMP_GLSL } from '../environment/lampMap';
+import { lighting } from '../environment/lighting';
+import { getNoiseTexture, NOISE_GLSL } from '../environment/noiseTexture';
 import { useGameStore, whenSceneReady } from '../store/gameStore';
 import { worldColliderRegistry } from './colliderRegistry';
 import { gridCoord, TERRAIN_SEGMENTS, TERRAIN_STRIDE } from './terrainGrid';
@@ -105,6 +108,9 @@ interface TerrainShaderUniforms {
   uBasaltNor: { value: THREE.Texture };
   uForestDiff: { value: THREE.Texture };
   uForestNor: { value: THREE.Texture };
+  uNoiseTex: { value: THREE.Texture };
+  uLampMap: { value: THREE.Texture };
+  uLampGlow: { value: number };
 }
 
 function make1x1FallbackTex(r: number, g: number, b: number, srgb: boolean): THREE.DataTexture {
@@ -155,6 +161,9 @@ export function DaLatWorldTerrain() {
       uBasaltNor: { value: make1x1FallbackTex(128, 128, 255, false) },
       uForestDiff: { value: make1x1FallbackTex(96, 122, 88, true) },
       uForestNor: { value: make1x1FallbackTex(128, 128, 255, false) },
+      uNoiseTex: { value: getNoiseTexture() },
+      uLampMap: { value: getLampMap() },
+      uLampGlow: { value: 0 },
     }),
     []
   );
@@ -216,17 +225,7 @@ export function DaLatWorldTerrain() {
     });
 
     mat.onBeforeCompile = (shader) => {
-      shader.uniforms.uTime = shaderUniforms.uTime;
-      shader.uniforms.uDrizzle = shaderUniforms.uDrizzle;
-      shader.uniforms.uPinkGrassPhase = shaderUniforms.uPinkGrassPhase;
-      shader.uniforms.uPinkDayFade = shaderUniforms.uPinkDayFade;
-      shader.uniforms.uSnowGrassColor = shaderUniforms.uSnowGrassColor;
-      shader.uniforms.uRosePinkColor = shaderUniforms.uRosePinkColor;
-      shader.uniforms.uDayPinkMeadowColor = shaderUniforms.uDayPinkMeadowColor;
-      shader.uniforms.uBasaltDiff = shaderUniforms.uBasaltDiff;
-      shader.uniforms.uBasaltNor = shaderUniforms.uBasaltNor;
-      shader.uniforms.uForestDiff = shaderUniforms.uForestDiff;
-      shader.uniforms.uForestNor = shaderUniforms.uForestNor;
+      Object.assign(shader.uniforms, shaderUniforms);
 
       shader.vertexShader = shader.vertexShader
         .replace(
@@ -269,24 +268,11 @@ export function DaLatWorldTerrain() {
           varying vec3 vTerrainWorldPos;
           varying vec3 vTerrainWorldNormal;
 
-          float terrainGrain(vec2 p) {
-            vec2 i = floor(p);
-            vec2 f = fract(p);
-            f = f * f * (3.0 - 2.0 * f);
-            float a = fract(sin(dot(i, vec2(127.1, 311.7))) * 43758.5453);
-            float b = fract(sin(dot(i + vec2(1.0, 0.0), vec2(127.1, 311.7))) * 43758.5453);
-            float c = fract(sin(dot(i + vec2(0.0, 1.0), vec2(127.1, 311.7))) * 43758.5453);
-            float d = fract(sin(dot(i + vec2(1.0, 1.0), vec2(127.1, 311.7))) * 43758.5453);
-            return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-          }
-
-          float terrainFbm(vec2 p) {
-            float s = 0.0;
-            s += 0.54 * terrainGrain(p);
-            s += 0.30 * terrainGrain(mat2(0.8, -0.6, 0.6, 0.8) * p * 2.13 + vec2(17.3, 9.1));
-            s += 0.16 * terrainGrain(mat2(-0.6, 0.8, -0.8, -0.6) * p * 4.37 + vec2(5.7, 31.4));
-            return s;
-          }
+          uniform sampler2D uNoiseTex;
+          uniform sampler2D uLampMap;
+          uniform float uLampGlow;
+          ${NOISE_GLSL}
+          ${LAMP_GLSL}
           `
         )
         .replace(
@@ -294,106 +280,85 @@ export function DaLatWorldTerrain() {
           /* glsl */ `
           #include <color_fragment>
           float viewDist = length(vViewPosition);
-          float worldUpY = clamp(normalize(vTerrainWorldNormal).y, 0.0, 1.0);
+          vec2 groundXZ = vTerrainWorldPos.xz;
+          float slope = 1.0 - clamp(normalize(vTerrainWorldNormal).y, 0.0, 1.0);
+          float nearFade = 1.0 - smoothstep(62.0, 190.0, viewDist);
+          float fineFade = 1.0 - smoothstep(20.0, 66.0, viewDist);
 
-          // Organic pebble-feathered red-basalt trail mask + natural exposed soil/rock on steep banks
-          float edgeNoise = terrainFbm(vTerrainWorldPos.xz * 0.92);
-          float trailW = clamp(vSurfaceWeights.x + (edgeNoise - 0.5) * 0.34 * smoothstep(0.04, 0.5, vSurfaceWeights.x) * (1.0 - smoothstep(0.65, 0.96, vSurfaceWeights.x)), 0.0, 1.0);
+          float patches = cloudyNoise(groundXZ * 0.085);
+          float mottle = cloudyNoiseB(groundXZ * 0.032);
+          float puddles = cloudyNoiseB(groundXZ * 0.48);
+          float micro = cloudyNoise(groundXZ * 1.45);
+
           float pinkW = vSurfaceWeights.y;
           float teaW = vSurfaceWeights.z;
-          float slopeSoilMask = smoothstep(0.16, 0.44, 1.0 - worldUpY) * (1.0 - teaW * 0.65);
+          // Trail edges fray into the grass instead of following the terrain grid
+          float trailEdge = smoothstep(0.03, 0.4, vSurfaceWeights.x) * (1.0 - smoothstep(0.7, 0.98, vSurfaceWeights.x));
+          float trailW = clamp(vSurfaceWeights.x + (cloudyNoiseB(groundXZ * 0.9) + micro - 1.0) * 0.62 * trailEdge, 0.0, 1.0);
+          trailW = smoothstep(0.12, 0.8, trailW);
+          float bankW = smoothstep(0.17, 0.42, slope + (patches - 0.5) * 0.16) * (1.0 - teaW * 0.65);
 
-          float pbrNearFade = 1.0 - smoothstep(62.0, 188.0, viewDist);
-          float pbrFineFade = 1.0 - smoothstep(22.0, 68.0, viewDist);
+          vec2 uvFine = groundXZ * 0.44;
+          vec2 uvMed = (mat2(0.866, -0.5, 0.5, 0.866) * groundXZ) * 0.118 + vec2(0.37, 0.61);
+          vec3 forestTex = mix(texture2D(uForestDiff, uvMed).rgb, texture2D(uForestDiff, uvFine).rgb, fineFade * 0.6);
+          vec3 basaltTex = mix(texture2D(uBasaltDiff, uvMed * 1.12).rgb, texture2D(uBasaltDiff, uvFine * 1.25).rgb, fineFade * 0.65);
+          float forestShade = clamp(dot(forestTex, vec3(0.8)), 0.62, 1.4);
 
-          // Stochastic multi-scale rotated PBR ground detail (zero tiling grid out to 188m!)
-          if (pbrNearFade > 0.01) {
-            vec2 uvFine = vTerrainWorldPos.xz * 0.44;
-            vec2 uvRotMed = (mat2(0.866, -0.5, 0.5, 0.866) * vTerrainWorldPos.xz) * 0.118 + vec2(0.37, 0.61);
-            vec2 uvMacro = (mat2(0.6, 0.8, -0.8, 0.6) * vTerrainWorldPos.xz) * 0.028 + vec2(0.19, 0.83);
+          // Grass: sunny meadow and deeper moss in large patches, the tone the grass blades fade into
+          vec3 baseGround = diffuseColor.rgb;
+          vec3 meadow = mix(baseGround * vec3(1.14, 1.0, 0.62), baseGround * vec3(1.86, 1.38, 0.62), smoothstep(0.32, 0.72, mottle));
+          meadow *= mix(1.0, forestShade, 0.55 * nearFade);
+          meadow = mix(meadow, forestTex * vec3(0.62, 0.6, 0.42), nearFade * smoothstep(0.6, 0.8, patches) * 0.28);
+          // Tufts and bushes seen from afar, where no grass blades are drawn
+          float tufts = cloudyNoiseB(groundXZ * 0.31) * 0.6 + micro * 0.4;
+          meadow *= mix(1.0, 0.5 + 0.98 * smoothstep(0.3, 0.68, tufts), 0.3 + 0.4 * smoothstep(25.0, 60.0, viewDist));
+          diffuseColor.rgb = mix(meadow, baseGround, teaW * 0.6);
 
-            vec3 forestMed = mix(texture2D(uForestDiff, uvRotMed).rgb, texture2D(uForestDiff, uvMacro).rgb, 0.38);
-            vec3 forestSample = mix(forestMed, texture2D(uForestDiff, uvFine).rgb, pbrFineFade * 0.62);
+          // Bare clay and stone on steep banks, in level bands
+          float strata = 0.86 + 0.24 * cloudyNoise(vec2(vTerrainWorldPos.y * 1.6, dot(groundXZ, vec2(0.05, 0.04))));
+          vec3 bank = mix(basaltTex * vec3(0.66, 0.58, 0.5), vec3(0.2, 0.185, 0.16), 0.35) * strata;
+          diffuseColor.rgb = mix(diffuseColor.rgb, bank, bankW * 0.78);
 
-            vec3 basaltMed = mix(texture2D(uBasaltDiff, uvRotMed * 1.12).rgb, texture2D(uBasaltDiff, uvMacro * 1.1).rgb, 0.34);
-            vec3 basaltSample = mix(basaltMed, texture2D(uBasaltDiff, uvFine * 1.25).rgb, pbrFineFade * 0.66);
+          // Trail: worn pale clay in the middle, darker damp soil towards the edges
+          vec3 clay = mix(baseGround, basaltTex, 0.62 * nearFade);
+          clay = mix(vec3(dot(clay, vec3(0.3, 0.59, 0.11))) * vec3(1.34, 0.98, 0.74), clay, 0.52);
+          clay *= mix(0.72, 1.24, smoothstep(0.35, 1.0, trailW) * (0.55 + 0.45 * puddles) + 0.12 * micro);
+          diffuseColor.rgb = mix(diffuseColor.rgb, clay, trailW * (1.0 - bankW * 0.5));
 
-            // Natural mossy humus, fallen pine needles & clover patches across grass
-            float patchVar = terrainFbm(vTerrainWorldPos.xz * 0.085);
-            vec3 forestRich = mix(diffuseColor.rgb * (0.72 + 0.58 * clamp(dot(forestSample, vec3(0.333)) * 2.4, 0.68, 1.32)), forestSample * 1.14, 0.36);
-            forestRich = mix(forestRich * vec3(0.88, 0.96, 0.86), forestRich * vec3(1.12, 1.06, 0.88), patchVar);
-            diffuseColor.rgb = mix(diffuseColor.rgb, forestRich, (1.0 - trailW) * pbrNearFade * 0.82);
-
-            // Steep highland embankments expose weathered laterite clay & mossy granite
-            if (slopeSoilMask > 0.01) {
-              vec3 bankRock = mix(basaltSample * vec3(0.76, 0.72, 0.68), vec3(0.24, 0.23, 0.22), 0.38);
-              diffuseColor.rgb = mix(diffuseColor.rgb, bankRock, slopeSoilMask * pbrNearFade * 0.72);
-            }
-
-            if (trailW > 0.01) {
-              // Subtle wheel/footstep rut darkening along trail shoulder + rich Da Lat red basalt clay
-              float rutPattern = terrainFbm(vTerrainWorldPos.xz * 0.42);
-              vec3 richTrail = mix(diffuseColor.rgb, basaltSample * (0.94 + 0.32 * rutPattern), 0.68);
-              diffuseColor.rgb = mix(diffuseColor.rgb, richTrail, trailW * pbrNearFade);
-            }
-          }
-
-          // Macro terrain tonal richness + real-time drifting cloud-canopy dapple shadows across the whole mountain!
-          float micro = terrainFbm(vTerrainWorldPos.xz * 1.45);
-          float macroMottle = terrainFbm(vTerrainWorldPos.xz * 0.032);
-          float cloudShadow = smoothstep(0.34, 0.72, terrainFbm(vTerrainWorldPos.xz * 0.0105 + vec2(uTime * 0.014, -uTime * 0.007)));
-          diffuseColor.rgb *= (0.91 + 0.16 * micro) * (0.92 + 0.16 * macroMottle);
-          diffuseColor.rgb *= mix(vec3(0.80, 0.85, 0.93), vec3(1.06, 1.03, 0.98), cloudShadow);
-
-          // Crisp Cầu Đất tea terrace contour soil-and-leaf stripe accent
           if (teaW > 0.01) {
             float contourWave = 0.5 + 0.5 * sin(vTerrainWorldPos.y * (6.28318 / 1.65));
-            diffuseColor.rgb *= mix(1.0, 0.84 + 0.26 * contourWave, teaW * 0.78);
+            float rows = teaW * 0.78 * (1.0 - 0.75 * smoothstep(50.0, 170.0, viewDist));
+            diffuseColor.rgb *= mix(1.0, 0.84 + 0.26 * contourWave, rows);
           }
 
-          // Magical Cỏ Tuyết (#DCE8F2 before 05:15) -> Cỏ Hồng (#F28DB2 during 05:15-07:00 sunrise)
+          // Cỏ Tuyết before dawn, Cỏ Hồng from sunrise on; green shows through in patches
           if (pinkW > 0.01) {
-            vec3 meadowTint = mix(uSnowGrassColor, uRosePinkColor, uPinkGrassPhase);
-            meadowTint = mix(meadowTint, uDayPinkMeadowColor, uPinkDayFade);
-            float frostSparkle = 0.90 + 0.18 * terrainGrain(vTerrainWorldPos.xz * 3.6);
-            diffuseColor.rgb = mix(diffuseColor.rgb, meadowTint * frostSparkle, pinkW * 0.88);
+            vec3 meadowTint = mix(uSnowGrassColor * 0.7, uRosePinkColor * vec3(0.7, 0.98, 0.6), uPinkGrassPhase);
+            meadowTint = mix(meadowTint, uDayPinkMeadowColor * vec3(0.8, 0.88, 0.62), uPinkDayFade);
+            meadowTint *= 0.82 + 0.3 * grainNoise(groundXZ * 3.6);
+            float cover = pinkW * (0.35 + 0.6 * smoothstep(0.3, 0.62, patches));
+            diffuseColor.rgb = mix(diffuseColor.rgb, meadowTint, cover);
           }
 
-          // Red-Basalt clay trail darkens richly with glossy rain puddles during Highland Drizzle
-          if (trailW > 0.01 && uDrizzle > 0.01) {
-            float puddlePatch = smoothstep(0.42, 0.76, terrainFbm(vTerrainWorldPos.xz * 0.48));
-            float wetDarken = mix(1.0, 0.52 - 0.18 * puddlePatch, trailW * uDrizzle);
-            diffuseColor.rgb *= wetDarken;
-          }
+          diffuseColor.rgb *= (0.9 + 0.2 * micro * nearFade) * (0.9 + 0.2 * mottle);
+          diffuseColor.rgb *= mix(vec3(0.66, 0.72, 0.84), vec3(1.05, 1.03, 0.99), passingSun(groundXZ));
+
+          float puddleW = trailW * uDrizzle * smoothstep(0.46, 0.7, puddles);
+          diffuseColor.rgb *= mix(1.0, 0.62, trailW * uDrizzle) * mix(1.0, 0.6, puddleW);
           `
         )
         .replace(
           '#include <normal_fragment_maps>',
           /* glsl */ `
           #include <normal_fragment_maps>
-          float nDist = length(vViewPosition);
-          float nNear = 1.0 - smoothstep(38.0, 145.0, nDist);
-          float nFine = 1.0 - smoothstep(18.0, 56.0, nDist);
-          if (nNear > 0.01) {
-            vec2 nUvFine = vTerrainWorldPos.xz * 0.44;
-            vec2 nUvMed = (mat2(0.866, -0.5, 0.5, 0.866) * vTerrainWorldPos.xz) * 0.118 + vec2(0.37, 0.61);
-
-            vec3 fNorMed = texture2D(uForestNor, nUvMed).xyz * 2.0 - 1.0;
-            vec3 fNor = mix(fNorMed, texture2D(uForestNor, nUvFine).xyz * 2.0 - 1.0, nFine * 0.68);
-
-            vec3 bNorMed = texture2D(uBasaltNor, nUvMed * 1.12).xyz * 2.0 - 1.0;
-            vec3 bNor = mix(bNorMed, texture2D(uBasaltNor, nUvFine * 1.25).xyz * 2.0 - 1.0, nFine * 0.72);
-
-            float slopeBank = smoothstep(0.16, 0.44, 1.0 - clamp(normalize(vTerrainWorldNormal).y, 0.0, 1.0));
-            float rockWeight = clamp(vSurfaceWeights.x + slopeBank * 0.65, 0.0, 1.0);
-            vec2 xzSlope = mix(fNor.xy * 0.68, bNor.xy * 0.96, rockWeight) * nNear;
-
-            // Flatten pebble micro-normals inside smooth mirror puddles during drizzle
-            float puddleFlat = smoothstep(0.46, 0.76, terrainFbm(vTerrainWorldPos.xz * 0.48));
-            float puddleFlatten = 1.0 - vSurfaceWeights.x * uDrizzle * (0.45 + 0.45 * puddleFlat);
-            vec3 worldPerturb = vec3(xzSlope.x, 0.0, xzSlope.y) * puddleFlatten;
-            vec3 viewPerturb = (viewMatrix * vec4(worldPerturb, 0.0)).xyz;
-            normal = normalize(normal + viewPerturb);
+          float normalFade = 1.0 - smoothstep(38.0, 140.0, viewDist);
+          if (normalFade > 0.01) {
+            vec3 forestNor = mix(texture2D(uForestNor, uvMed).xyz, texture2D(uForestNor, uvFine).xyz, fineFade * 0.65) * 2.0 - 1.0;
+            vec3 basaltNor = mix(texture2D(uBasaltNor, uvMed * 1.12).xyz, texture2D(uBasaltNor, uvFine * 1.25).xyz, fineFade * 0.7) * 2.0 - 1.0;
+            vec2 bump = mix(forestNor.xy * 0.68, basaltNor.xy * 0.96, clamp(trailW + bankW * 0.65, 0.0, 1.0));
+            // Puddles are flat
+            bump *= normalFade * (1.0 - puddleW);
+            normal = normalize(normal + (viewMatrix * vec4(bump.x, 0.0, bump.y, 0.0)).xyz);
           }
           `
         )
@@ -401,17 +366,20 @@ export function DaLatWorldTerrain() {
           '#include <roughnessmap_fragment>',
           /* glsl */ `
           #include <roughnessmap_fragment>
-          // Wet red-basalt clay puddles & morning dew shimmer reduce surface roughness for live sky reflections!
-          float puddleMask = smoothstep(0.46, 0.76, terrainFbm(vTerrainWorldPos.xz * 0.48));
-          float microRough = (terrainGrain(vTerrainWorldPos.xz * 2.2) - 0.5) * 0.12;
-          float wetTrailSheen = vSurfaceWeights.x * uDrizzle * (0.38 + 0.46 * puddleMask);
-          float morningDewSheen = vSurfaceWeights.w * (1.0 - uPinkDayFade) * 0.22;
-          roughnessFactor = clamp(roughnessFactor + microRough - wetTrailSheen - morningDewSheen, 0.08, 0.96);
+          float dew = vSurfaceWeights.w * (1.0 - uPinkDayFade) * 0.16;
+          roughnessFactor = clamp(roughnessFactor + (micro - 0.5) * 0.12 - trailW * uDrizzle * 0.3 - puddleW * 0.5 - dew, 0.06, 0.96);
+          `
+        )
+        .replace(
+          '#include <emissivemap_fragment>',
+          /* glsl */ `
+          #include <emissivemap_fragment>
+          totalEmissiveRadiance += diffuseColor.rgb * lampLight(groundXZ);
           `
         );
     };
 
-    mat.customProgramCacheKey = () => 'dalat-painterly-pbr-terrain-v3';
+    mat.customProgramCacheKey = () => 'dalat-terrain-v4';
     return mat;
   }, [shaderUniforms]);
 
@@ -423,6 +391,7 @@ export function DaLatWorldTerrain() {
     const lerpRate = Math.min(1, dt * 4.0);
     const gh = atmo.gameHour;
     shaderUniforms.uTime.value = clock.elapsedTime;
+    shaderUniforms.uLampGlow.value = lighting.lampGlow;
 
     // Frosty silver-white (#DCE8F2) before 05:15 -> glowing rose-pink (#F28DB2) during 05:15-07:00 sunrise!
     let targetPinkPhase = 0.0;

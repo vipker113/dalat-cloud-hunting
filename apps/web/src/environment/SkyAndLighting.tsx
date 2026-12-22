@@ -2,6 +2,9 @@ import { useEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { useGameStore } from '../store/gameStore';
+import { getLanternLamps } from './lampMap';
+import { lighting, updateLighting } from './lighting';
+import { ValleySun } from './sunShadow';
 
 const SKY_RADIUS = 2200;
 const DRIZZLE_COUNT = 500;
@@ -187,6 +190,11 @@ const SKY_DOME_FRAG = /* glsl */ `
       skyCol += starTint * stars * uStarVisibility * horizonFade * sunGlareMask * 0.95;
     }
 
+    // Tone mapping pales strong colors; a richer and brighter sky going in comes out as the palette intends
+    if (uGroundBounceMix < 0.5) {
+      skyCol = max(mix(vec3(dot(skyCol, vec3(0.2126, 0.7152, 0.0722))), skyCol, 1.55), vec3(0.0)) * 1.2;
+    }
+
     gl_FragColor = vec4(skyCol, 1.0);
     if (uLinearHdrOutput < 0.5) {
       #include <tonemapping_fragment>
@@ -211,7 +219,6 @@ const _cZenith = new THREE.Color();
 const _cHorizon = new THREE.Color();
 const _cFog = new THREE.Color();
 const _cSun = new THREE.Color();
-const _cGroundFill = new THREE.Color('#4A3930');
 const _vSunDir = new THREE.Vector3();
 
 function computeStarVisibility(gameHour: number): number {
@@ -227,13 +234,13 @@ export function SkyAndLighting() {
   const qualityTier = useGameStore((s) => s.qualityTier);
 
   const skyMeshRef = useRef<THREE.Mesh>(null);
-  const dirLightRef = useRef<THREE.DirectionalLight>(null);
-  const dirTargetRef = useRef<THREE.Object3D>(null);
   const hemiLightRef = useRef<THREE.HemisphereLight>(null);
   const drizzleMeshRef = useRef<THREE.InstancedMesh>(null);
+  const firstFrameRef = useRef(true);
 
-  const shadowMapSize = qualityTier === 'high' ? 2048 : qualityTier === 'medium' ? 1024 : 512;
-  const shadowFrustumHalf = qualityTier === 'high' ? 42 : qualityTier === 'medium' ? 68 : 105;
+  const sun = useMemo(() => new ValleySun(), []);
+  useEffect(() => sun.setQuality(qualityTier), [sun, qualityTier]);
+  useEffect(() => () => sun.dispose(), [sun]);
 
   // 1. Sky Dome Geometry & ShaderMaterial (+ mini HDR sky probe for live PBR IBL reflections!)
   const { skyGeometry, skyMaterial, iblScene, iblMaterial } = useMemo(() => {
@@ -259,7 +266,7 @@ export function SkyAndLighting() {
       side: THREE.BackSide,
       depthWrite: false,
       depthTest: true,
-      toneMapped: false,
+      toneMapped: true,
     });
 
     const probeScene = new THREE.Scene();
@@ -363,35 +370,6 @@ export function SkyAndLighting() {
     };
   }, [scene]);
 
-  // Link directional light target & resize crisp camera-following shadow frustum cleanly
-  useEffect(() => {
-    const light = dirLightRef.current;
-    const target = dirTargetRef.current;
-    if (!light || !target) return;
-
-    light.target = target;
-    target.updateMatrixWorld();
-
-    light.shadow.camera.left = -shadowFrustumHalf;
-    light.shadow.camera.right = shadowFrustumHalf;
-    light.shadow.camera.top = shadowFrustumHalf;
-    light.shadow.camera.bottom = -shadowFrustumHalf;
-    light.shadow.camera.near = 8;
-    light.shadow.camera.far = 420;
-    light.shadow.camera.updateProjectionMatrix();
-
-    if (
-      light.shadow.mapSize.width !== shadowMapSize ||
-      light.shadow.mapSize.height !== shadowMapSize
-    ) {
-      light.shadow.mapSize.set(shadowMapSize, shadowMapSize);
-      if (light.shadow.map) {
-        light.shadow.map.dispose();
-        light.shadow.map = null;
-      }
-    }
-  }, [shadowMapSize, shadowFrustumHalf]);
-
   // Dispose geometries & materials on unmount
   useEffect(() => {
     return () => {
@@ -407,7 +385,9 @@ export function SkyAndLighting() {
     const t = clock.elapsedTime;
     const st = useGameStore.getState();
     const atmo = st.atmosphere;
-    const lerpRate = Math.min(1, dt * 3.5);
+    const lerpRate = 1 - Math.exp(-dt * 3.5);
+    updateLighting(atmo, firstFrameRef.current ? 1 : lerpRate);
+    firstFrameRef.current = false;
 
     _cZenith.set(atmo.skyZenithHex);
     _cHorizon.set(atmo.skyHorizonHex);
@@ -458,62 +438,28 @@ export function SkyAndLighting() {
       pmrem.lastBakeElapsed = t;
 
       scene.environment = nextRT.texture;
-      (scene as THREE.Scene & { environmentIntensity?: number }).environmentIntensity =
-        atmo.gameHour >= 5.1 && atmo.gameHour <= 17.6 ? 0.68 : 0.46;
 
       if (prevRT) {
         prevRT.dispose();
       }
     }
 
-    // Update Directional Sun Light with texel-snapped camera-following focus (5x sharper local shadows, zero shimmer!)
-    const dirLight = dirLightRef.current;
-    const dirTarget = dirTargetRef.current;
-    if (dirLight && dirTarget) {
-      const focusX = st.hasEnteredWorld ? st.localTransient.x : camera.position.x;
-      const focusY = st.hasEnteredWorld ? st.localTransient.y : camera.position.y;
-      const focusZ = st.hasEnteredWorld ? st.localTransient.z : camera.position.z;
-      const snapStep = (shadowFrustumHalf * 2) / shadowMapSize * 4.0;
-      const snappedX = Math.round(focusX / snapStep) * snapStep;
-      const snappedY = Math.round(focusY / 1.5) * 1.5;
-      const snappedZ = Math.round(focusZ / snapStep) * snapStep;
+    scene.environmentIntensity = lighting.environmentIntensity;
+    sun.position.copy(lighting.keyDirection);
+    sun.color.copy(lighting.keyColor);
+    sun.intensity = lighting.keyIntensity;
 
-      dirTarget.position.set(snappedX, snappedY, snappedZ);
-      dirTarget.updateMatrixWorld();
-
-      const clampedSunY = Math.max(0.12, _vSunDir.y);
-      dirLight.position.set(
-        snappedX + _vSunDir.x * 220,
-        snappedY + clampedSunY * 220,
-        snappedZ + _vSunDir.z * 220
-      );
-      dirLight.color.lerp(_cSun, lerpRate);
-      dirLight.intensity += (atmo.sunIntensity * 1.12 - dirLight.intensity) * lerpRate;
-    }
-
-    // Update Hemisphere Sky/Ground Fill Light
     const hemi = hemiLightRef.current;
     if (hemi) {
-      hemi.color.lerp(_cHorizon, lerpRate);
-      hemi.groundColor.copy(_cGroundFill);
-      hemi.intensity += (atmo.ambientIntensity * 0.94 - hemi.intensity) * lerpRate;
+      hemi.color.copy(lighting.skyFill);
+      hemi.groundColor.copy(lighting.groundFill);
+      hemi.intensity = lighting.fillIntensity;
     }
 
-    // Update Scene Exponential Fog
     const fog = fogRef.current;
     if (fog) {
-      fog.color.lerp(_cFog, lerpRate);
-      const targetDensity =
-        atmo.weather === 'deep_evening_fog'
-          ? 0.00185
-          : atmo.weather === 'light_drizzle'
-            ? 0.00155
-            : atmo.weather === 'morning_mist_boil'
-              ? 0.00112
-              : atmo.weather === 'clear_highland_sun'
-                ? 0.00056
-                : 0.00082;
-      fog.density += (targetDensity - fog.density) * lerpRate;
+      fog.color.copy(lighting.fogColor);
+      fog.density = lighting.fogDensity;
     }
 
     // Update 500-Streak Light Highland Drizzle around camera (zero allocations)
@@ -570,24 +516,8 @@ export function SkyAndLighting() {
         renderOrder={-100}
       />
 
-      <object3D ref={dirTargetRef} position={[-35, 135, 28]} />
-
-      <directionalLight
-        ref={dirLightRef}
-        castShadow
-        position={[200, 210, 45]}
-        intensity={1.7}
-        shadow-mapSize={[shadowMapSize, shadowMapSize]}
-        shadow-bias={-0.0002}
-        shadow-normalBias={0.014}
-        shadow-radius={1.65}
-        shadow-camera-left={-shadowFrustumHalf}
-        shadow-camera-right={shadowFrustumHalf}
-        shadow-camera-top={shadowFrustumHalf}
-        shadow-camera-bottom={-shadowFrustumHalf}
-        shadow-camera-near={8}
-        shadow-camera-far={420}
-      />
+      <primitive object={sun} />
+      <LanternLights />
 
       <hemisphereLight
         ref={hemiLightRef}
@@ -602,5 +532,82 @@ export function SkyAndLighting() {
         renderOrder={25}
       />
     </group>
+  );
+}
+
+const LANTERN_LIGHT_COUNT = 2;
+const LANTERN_LIGHT_INTENSITY = 7;
+const LANTERN_SEARCH_SEC = 0.25;
+
+/**
+ * Real lights for the lanterns closest to the player, so that people, benches and trees next to them are lit too. The
+ * ground gets its light from the lamp map. The number of lights never changes: that would recompile every shader.
+ */
+function LanternLights() {
+  const lightRefs = useRef<Array<THREE.PointLight | null>>([]);
+  const state = useRef({
+    lampOf: new Array<number>(LANTERN_LIGHT_COUNT).fill(-1),
+    level: new Array<number>(LANTERN_LIGHT_COUNT).fill(0),
+    nearest: new Array<number>(LANTERN_LIGHT_COUNT).fill(-1),
+    searchIn: 0,
+  });
+
+  useFrame((_, dt) => {
+    const lamps = getLanternLamps();
+    const { lampOf, level, nearest } = state.current;
+    state.current.searchIn -= dt;
+    if (state.current.searchIn <= 0) {
+      state.current.searchIn = LANTERN_SEARCH_SEC;
+      const { x, z } = useGameStore.getState().localTransient;
+      nearest.fill(-1);
+      for (let n = 0; n < LANTERN_LIGHT_COUNT; n++) {
+        let bestDistance = Infinity;
+        let best = -1;
+        for (let i = 0; i < lamps.length; i++) {
+          const distance = (lamps[i].x - x) ** 2 + (lamps[i].z - z) ** 2;
+          if (distance >= bestDistance || nearest.includes(i)) continue;
+          best = i;
+          bestDistance = distance;
+        }
+        nearest[n] = best;
+      }
+    }
+
+    const step = 1 - Math.exp(-dt * 5);
+    for (let n = 0; n < LANTERN_LIGHT_COUNT; n++) {
+      const light = lightRefs.current[n];
+      if (!light) continue;
+      const wanted = nearest.includes(lampOf[n]);
+      level[n] += ((wanted ? 1 : 0) - level[n]) * step;
+      if (!wanted && level[n] < 0.02) {
+        // Dark now, so it can move to another lantern unnoticed
+        const free = nearest.findIndex((lamp) => lamp >= 0 && !lampOf.includes(lamp));
+        if (free >= 0) {
+          lampOf[n] = nearest[free];
+          level[n] = 0;
+          const lamp = lamps[lampOf[n]];
+          light.position.set(lamp.x, lamp.y, lamp.z);
+        }
+      }
+      light.intensity = LANTERN_LIGHT_INTENSITY * level[n] * lighting.lampGlow;
+    }
+  });
+
+  return (
+    <>
+      {Array.from({ length: LANTERN_LIGHT_COUNT }, (_, n) => (
+        <pointLight
+          key={n}
+          ref={(light) => {
+            lightRefs.current[n] = light;
+          }}
+          color="#FFAE5E"
+          intensity={0}
+          distance={11}
+          decay={1.7}
+          position={[0, -50, 0]}
+        />
+      ))}
+    </>
   );
 }

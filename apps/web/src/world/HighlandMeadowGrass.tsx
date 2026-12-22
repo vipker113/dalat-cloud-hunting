@@ -2,6 +2,10 @@ import { useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { sampleGroundHeight, WORLD_CONSTANTS } from '@dalat/protocol';
+import { getLampMap, LAMP_GLSL } from '../environment/lampMap';
+import { lighting } from '../environment/lighting';
+import { getNoiseTexture, NOISE_GLSL } from '../environment/noiseTexture';
+import { HAZE_GLSL } from '../environment/shaderTweaks';
 import { useGameStore, type QualityTier } from '../store/gameStore';
 import { TERRAIN_STRIDE } from './terrainGrid';
 import { getWorldVisual } from './worldData';
@@ -184,6 +188,8 @@ const GRASS_VERT = /* glsl */ `
   uniform float uWindStrength;
   uniform float uTierDensity;
   uniform sampler2D uTerrainColorTex;
+  uniform sampler2D uLampMap;
+  uniform float uLampGlow;
 
   varying float vBladeH;
   varying float vPinkMask;
@@ -192,6 +198,8 @@ const GRASS_VERT = /* glsl */ `
   varying vec3 vWorldNormal;
   varying vec3 vTerrainColor;
   varying float vFar;
+  varying vec3 vLamp;
+  ${LAMP_GLSL}
 
   void hide() {
     gl_Position = vec4(2.0, 2.0, 2.0, 0.0);
@@ -199,6 +207,7 @@ const GRASS_VERT = /* glsl */ `
     vWorldNormal = vec3(0.0, 1.0, 0.0);
     vTerrainColor = vec3(0.0);
     vFar = 0.0;
+    vLamp = vec3(0.0);
   }
 
   vec4 sampleGrassField(vec2 worldXZ) {
@@ -253,6 +262,7 @@ const GRASS_VERT = /* glsl */ `
     }
     vec3 terrainRoot = texture2D(uTerrainColorTex, (cellXZ + ${WORLD_HALF.toFixed(1)}) / ${WORLD_SPAN.toFixed(1)}).rgb;
     vTerrainColor = terrainRoot * terrainRoot;
+    vLamp = lampLight(cellXZ);
 
     float bladeHeight = (0.24 + aBladeInstance.w * 0.25 + vPinkMask * 0.14) * activeMask;
     // Fewer, wider blades cover the same ground
@@ -299,11 +309,8 @@ const GRASS_VERT = /* glsl */ `
 
 const GRASS_FRAG = /* glsl */ `
   uniform vec3 uSunDir;
-  uniform vec3 uSunColor;
-  uniform vec3 uHorizonColor;
   uniform vec3 uFogColor;
   uniform float uFogDensity;
-  uniform float uSunIntensity;
   uniform float uPinkPhase;
   uniform float uTime;
   uniform float uLinearHdrOutput;
@@ -316,23 +323,13 @@ const GRASS_FRAG = /* glsl */ `
   varying vec3 vTerrainColor;
   varying float vFar;
 
-  float grassGrain(vec2 p) {
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    float a = fract(sin(dot(i, vec2(127.1, 311.7))) * 43758.5453);
-    float b = fract(sin(dot(i + vec2(1.0, 0.0), vec2(127.1, 311.7))) * 43758.5453);
-    float c = fract(sin(dot(i + vec2(0.0, 1.0), vec2(127.1, 311.7))) * 43758.5453);
-    float d = fract(sin(dot(i + vec2(1.0, 1.0), vec2(127.1, 311.7))) * 43758.5453);
-    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-  }
-
-  float grassFbm(vec2 p) {
-    float s = 0.54 * grassGrain(p);
-    s += 0.30 * grassGrain(mat2(0.8, -0.6, 0.6, 0.8) * p * 2.13 + vec2(17.3, 9.1));
-    s += 0.16 * grassGrain(mat2(-0.6, 0.8, -0.8, -0.6) * p * 4.37 + vec2(5.7, 31.4));
-    return s;
-  }
+  varying vec3 vLamp;
+  uniform sampler2D uNoiseTex;
+  uniform vec3 uDirect;
+  uniform vec3 uAmbientUp;
+  uniform vec3 uAmbientDown;
+  ${NOISE_GLSL}
+  ${HAZE_GLSL}
 
   void main() {
     vec3 N = normalize(vWorldNormal);
@@ -340,7 +337,8 @@ const GRASS_FRAG = /* glsl */ `
     vec3 V = normalize(cameraPosition - vWorldPos);
 
     // Terrain-matched warm highland olive-moss root -> natural dewy sage-meadow tip (zero dark-speck contrast!)
-    float patchVar = grassFbm(vWorldPos.xz * 0.085);
+    float patchVar = cloudyNoise(vWorldPos.xz * 0.085);
+    float mottle = cloudyNoiseB(vWorldPos.xz * 0.032);
     vec3 rootGreen = mix(vec3(0.108, 0.138, 0.064), vec3(0.135, 0.168, 0.078), patchVar);
     vec3 midGreen  = mix(vec3(0.132, 0.186, 0.082), vec3(0.168, 0.224, 0.096), vColorSeed);
     vec3 tipGreen  = mix(vec3(0.185, 0.252, 0.108), vec3(0.245, 0.305, 0.136), patchVar * 0.6 + vColorSeed * 0.4);
@@ -351,41 +349,32 @@ const GRASS_FRAG = /* glsl */ `
     vec3 albedo = mix(rootGreen, mix(midGreen, tipGreen, smoothstep(0.30, 0.96, vBladeH)), smoothstep(0.04, 0.54, vBladeH));
 
     // Roots pick up the ground color; far tufts take it over completely so the edge of the grass is not visible
-    vec3 ground = vTerrainColor * (0.86 + 0.34 * vBladeH + 0.22 * vColorSeed);
+    vec3 meadow = mix(vTerrainColor * vec3(1.14, 1.0, 0.62), vTerrainColor * vec3(1.86, 1.38, 0.62), smoothstep(0.32, 0.72, mottle));
+    vec3 ground = meadow * (0.84 + 0.5 * vBladeH + 0.25 * vColorSeed);
     albedo = mix(albedo, ground, mix(0.5 - 0.35 * vBladeH, 0.86, vFar));
 
     // Secret Hõm Cỏ Tuyết (frosty silver-dew before 05:15) -> Cỏ Hồng (rose-pink sunrise!)
     if (vPinkMask > 0.02) {
       vec3 snowTip = vec3(0.76, 0.85, 0.95);
-      vec3 roseTip = vec3(0.92, 0.42, 0.62);
+      vec3 roseTip = vec3(0.86, 0.42, 0.55);
       vec3 magicTip = mix(snowTip, roseTip, uPinkPhase);
       albedo = mix(albedo, mix(albedo * 0.75, magicTip, smoothstep(0.18, 0.92, vBladeH)), vPinkMask * 0.92);
     }
 
-    // Synced drifting cloud-canopy dapple shadow matching DaLatWorldTerrain 1:1!
-    float cloudShadow = smoothstep(0.34, 0.72, grassFbm(vWorldPos.xz * 0.0105 + vec2(uTime * 0.014, -uTime * 0.007)));
-    float sunCloudMod = mix(0.48, 1.08, cloudShadow);
-
-    // Hemisphere + Direct Sun + Golden Subsurface Backlight Translucency!
-    float ndl = clamp(dot(N, L) * 0.65 + 0.35, 0.0, 1.0);
+    // The same light the ground under it gets, plus sun shining through the blades
+    float sunlight = mix(0.42, 1.06, passingSun(vWorldPos.xz));
+    float ndl = clamp(dot(N, L) * 0.72 + 0.28, 0.0, 1.0);
     float camDist = length(vWorldPos - cameraPosition);
-    float rootAO = mix(mix(0.66, 0.94, vFar), 1.0, smoothstep(0.0, 0.55, vBladeH));
-    float forwardScatter = pow(clamp(dot(-V, L), 0.0, 1.0), 2.8) * vBladeH;
+    float rootShade = mix(mix(0.58, 0.94, vFar), 1.0, smoothstep(0.0, 0.6, vBladeH));
+    float through = pow(clamp(dot(-V, L), 0.0, 1.0), 2.8) * vBladeH;
 
-    vec3 ambient = mix(vec3(0.095, 0.125, 0.165), uHorizonColor * 0.48, 0.58) * mix(0.86, 1.04, cloudShadow);
-    vec3 direct = uSunColor * (ndl * uSunIntensity * 0.64 * sunCloudMod);
-    vec3 sssGlow = uSunColor * forwardScatter * uSunIntensity * 0.62 * sunCloudMod;
+    vec3 light = mix(uAmbientDown, uAmbientUp, N.y * 0.5 + 0.5) + uDirect * (ndl * sunlight) + vLamp;
+    vec3 color = albedo * light * rootShade + albedo * uDirect * (through * sunlight * 1.5);
 
-    vec3 color = albedo * (ambient + direct) * rootAO + albedo * sssGlow;
-
-    // Morning dew sheen on arched blade tips
     vec3 H = normalize(L + V);
-    float spec = pow(max(dot(N, H), 0.0), 20.0) * vBladeH * 0.09 * uSunIntensity * sunCloudMod;
-    color += uSunColor * spec;
+    color += uDirect * pow(max(dot(N, H), 0.0), 20.0) * vBladeH * 0.12 * sunlight;
 
-    // Exponential highland fog + outer-carpet mist blend matching terrain 1:1
-    float fogFactor = 1.0 - exp(-pow(camDist * uFogDensity, 2.0));
-    color = mix(color, uFogColor, clamp(fogFactor, 0.0, 1.0));
+    color = mix(color, uFogColor, hazeAmount(uFogDensity, camDist));
 
     gl_FragColor = vec4(color, 1.0);
     if (uLinearHdrOutput < 0.5) {
@@ -395,9 +384,6 @@ const GRASS_FRAG = /* glsl */ `
   }
 `;
 
-const _cSun = new THREE.Color();
-const _cHoriz = new THREE.Color();
-const _cFog = new THREE.Color();
 const _camDir = new THREE.Vector3();
 const SECTOR_INDICES = Array.from({ length: SECTOR_COUNT }, (_, idx) => idx);
 
@@ -469,18 +455,21 @@ export function HighlandMeadowGrass() {
         uTime: { value: 0 },
         uWindStrength: { value: initAtmo.windStrength },
         uSunDir: { value: new THREE.Vector3(...initAtmo.sunDirection) },
-        uSunColor: { value: new THREE.Color(initAtmo.sunLightHex) },
-        uHorizonColor: { value: new THREE.Color(initAtmo.skyHorizonHex) },
+        uDirect: { value: new THREE.Color() },
+        uAmbientUp: { value: new THREE.Color() },
+        uAmbientDown: { value: new THREE.Color() },
+        uNoiseTex: { value: getNoiseTexture() },
+        uLampMap: { value: getLampMap() },
+        uLampGlow: { value: 0 },
         uFogColor: { value: new THREE.Color(initAtmo.fogHex) },
         uFogDensity: { value: 0.00088 },
-        uSunIntensity: { value: initAtmo.sunIntensity },
         uPinkPhase: { value: 0 },
         uLinearHdrOutput: { value: 1.0 },
       },
       vertexShader: GRASS_VERT,
       fragmentShader: GRASS_FRAG,
       side: THREE.DoubleSide,
-      toneMapped: false,
+      toneMapped: true,
     });
   }, [terrainTex, terrainColorTex]);
 
@@ -513,7 +502,7 @@ export function HighlandMeadowGrass() {
   /** Per sector: tufts to draw this frame, read right before it is drawn because sectors share geometry */
   const tuftCounts = useRef(new Int32Array(SECTOR_COUNT));
 
-  useFrame(({ clock, camera, scene }) => {
+  useFrame(({ clock, camera }) => {
     const st = useGameStore.getState();
     const atmo = st.atmosphere;
     const lt = st.localTransient;
@@ -559,22 +548,16 @@ export function HighlandMeadowGrass() {
       mesh.geometry = distance < SIMPLE_BLADES_FROM ? detailedGeo : simpleGeo;
     }
 
-    u.uSunDir.value.set(atmo.sunDirection[0], atmo.sunDirection[1], atmo.sunDirection[2]).normalize();
-    _cSun.set(atmo.sunLightHex);
-    _cHoriz.set(atmo.skyHorizonHex);
-    _cFog.set(atmo.fogHex);
-
-    u.uSunColor.value.copy(_cSun);
-    u.uHorizonColor.value.copy(_cHoriz);
-    u.uFogColor.value.copy(_cFog);
-    u.uSunIntensity.value = atmo.sunIntensity;
+    u.uSunDir.value.copy(lighting.keyDirection);
+    u.uDirect.value.copy(lighting.direct);
+    u.uAmbientUp.value.copy(lighting.ambientUp);
+    u.uAmbientDown.value.copy(lighting.ambientDown);
+    u.uFogColor.value.copy(lighting.fogColor);
+    u.uFogDensity.value = lighting.fogDensity;
+    u.uLampGlow.value = lighting.lampGlow;
 
     const gh = atmo.gameHour;
     u.uPinkPhase.value = gh >= 5.15 && gh <= 18.2 ? smoothstep(5.12, 5.48, gh) : 0.0;
-
-    if (scene.fog && (scene.fog as THREE.FogExp2).isFogExp2) {
-      u.uFogDensity.value = (scene.fog as THREE.FogExp2).density;
-    }
   });
 
   return (

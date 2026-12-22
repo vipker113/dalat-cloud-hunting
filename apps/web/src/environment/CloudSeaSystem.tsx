@@ -582,7 +582,7 @@ export function CloudSeaSystem() {
       transparent: true,
       depthTest: true,
       depthWrite: false,
-      toneMapped: false,
+      toneMapped: true,
     });
   }, []);
 

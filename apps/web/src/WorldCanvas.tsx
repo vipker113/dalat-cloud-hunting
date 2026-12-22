@@ -57,7 +57,7 @@ export function WorldCanvas() {
         powerPreference: 'high-performance',
         preserveDrawingBuffer: true,
         toneMapping: THREE.AgXToneMapping,
-        toneMappingExposure: 1.08,
+        toneMappingExposure: 1.36,
       }}
       onCreated={({ gl }) => {
         gl.shadowMap.enabled = true;
