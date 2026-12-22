@@ -29,6 +29,7 @@ import {
   isNearCampfireStage,
   triggerGuitarChord,
 } from './interactions';
+import { isMoveCode, MovementKeyTracker } from './movementKeys';
 import { useNetController } from './netBridge';
 import {
   createInitialScooterPhysicsState,
@@ -252,6 +253,9 @@ export function PlayerController({ net: propNet }: PlayerControllerProps) {
     space: false,
   });
 
+  const moveKeysRef = useRef<MovementKeyTracker | null>(null);
+  moveKeysRef.current ??= new MovementKeyTracker();
+
   const orbitStateRef = useRef({
     dragging: false,
     activePointerId: null as number | null,
@@ -296,12 +300,18 @@ export function PlayerController({ net: propNet }: PlayerControllerProps) {
   });
 
   useEffect(() => {
-    let lastBackspaceMs = -1000;
+    const moveKeys = moveKeysRef.current!;
     let lastImeBurstMs = -1000;
-    let pendingSyntheticAKeyUp = false;
+
+    const syncMoveKeys = () => {
+      keysRef.current.forward = moveKeys.forward;
+      keysRef.current.backward = moveKeys.backward;
+      keysRef.current.left = moveKeys.left;
+      keysRef.current.right = moveKeys.right;
+    };
 
     const clearAllKeys = () => {
-      pendingSyntheticAKeyUp = false;
+      moveKeys.clear();
       keysRef.current.forward = false;
       keysRef.current.backward = false;
       keysRef.current.left = false;
@@ -324,18 +334,10 @@ export function PlayerController({ net: propNet }: PlayerControllerProps) {
       const hwCode = e.code || '';
       const isComposing = Boolean(e.isComposing || e.keyCode === 229 || e.which === 229);
       const isNonAsciiChar = rawKey.length === 1 && rawKey.charCodeAt(0) > 127;
-      const isCarbonVirtualZeroInjection =
-        hwCode === 'KeyA' && rawKey.length === 1 && rawKey !== 'a';
       const isBackspace = hwCode === 'Backspace' || rawKey === 'backspace';
-      const isImeSynthetic =
-        isComposing || isNonAsciiChar || isCarbonVirtualZeroInjection || isBackspace;
+      const pressed = moveKeys.keyDown(e, resolveGameKeyCode(e));
+      const isImeSynthetic = isComposing || pressed.synthetic;
 
-      if (isBackspace) {
-        lastBackspaceMs = now;
-      } else if (hwCode === 'KeyA' && rawKey === 'a' && now - lastBackspaceMs < 12) {
-        // Exact 1-for-1 match for EVKey/OpenKey 'â + a -> aa' undo (Backspace + synthetic 'a' down + synthetic 'a' up)
-        pendingSyntheticAKeyUp = true;
-      }
       if (isImeSynthetic) {
         lastImeBurstMs = now;
       }
@@ -348,16 +350,11 @@ export function PlayerController({ net: propNet }: PlayerControllerProps) {
             activeEl.getAttribute('role') === 'button' ||
             activeEl.closest?.('button, [role="button"]'))
       );
-      const code = resolveGameKeyCode(e);
+      const code = pressed.code;
       const canWalk = st.hasEnteredWorld && st.activeModal === 'none' && !st.chatDrawerOpen;
       const shiftHeld = Boolean(e.shiftKey || e.getModifierState?.('Shift'));
 
-      const isMoveCode =
-        code === 'KeyW' ||
-        code === 'KeyA' ||
-        code === 'KeyS' ||
-        code === 'KeyD' ||
-        code.startsWith('Arrow');
+      const isMoveKey = isMoveCode(code);
 
       // Always preventDefault on WASD / Arrow / Shift / IME-Backspace when free-roaming (EVEN during isComposing!)
       // so macOS Press-and-Hold & built-in Vietnamese Telex preedit never interrupt key-repeat or swallow keys!
@@ -366,7 +363,7 @@ export function PlayerController({ net: propNet }: PlayerControllerProps) {
         !e.ctrlKey &&
         !e.metaKey &&
         !e.altKey &&
-        (isMoveCode ||
+        (isMoveKey ||
           code === 'ShiftLeft' ||
           code === 'ShiftRight' ||
           (isBackspace && now - lastImeBurstMs < 60))
@@ -376,24 +373,13 @@ export function PlayerController({ net: propNet }: PlayerControllerProps) {
 
       if (canWalk) {
         // Release residual mouse-click focus on HUD buttons once the player starts walking so Space jumps cleanly
-        if (isMoveCode && isButtonFocused) {
+        if (isMoveKey && isButtonFocused) {
           activeEl?.blur();
         }
-        if (code === 'KeyW' || code === 'ArrowUp') {
-          keysRef.current.forward = true;
-        }
-        if (code === 'KeyS' || code === 'ArrowDown') {
-          keysRef.current.backward = true;
-        }
-        if (code === 'KeyA' || code === 'ArrowLeft') {
-          keysRef.current.left = true;
-        }
-        if (code === 'KeyD' || code === 'ArrowRight') {
-          keysRef.current.right = true;
-        }
+        syncMoveKeys();
         if (code === 'ShiftLeft' || code === 'ShiftRight' || shiftHeld) {
           keysRef.current.shift = true;
-        } else if (!isImeSynthetic && isMoveCode && !shiftHeld) {
+        } else if (!isImeSynthetic && isMoveKey && !shiftHeld) {
           keysRef.current.shift = false;
         }
       } else {
@@ -580,7 +566,6 @@ export function PlayerController({ net: propNet }: PlayerControllerProps) {
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
-      const now = performance.now();
       const hwCode = e.code || '';
       const rawKey = (e.key || '').toLowerCase();
 
@@ -594,81 +579,14 @@ export function PlayerController({ net: propNet }: PlayerControllerProps) {
         return;
       }
 
-      // 2. Always honor physical KeyW / KeyS / KeyD / Arrow releases immediately (even during Telex 'ư'/'đ'!)
-      if (hwCode === 'KeyW' || hwCode === 'ArrowUp') {
-        keysRef.current.forward = false;
-        return;
-      }
-      if (hwCode === 'KeyS' || hwCode === 'ArrowDown') {
-        keysRef.current.backward = false;
-        return;
-      }
-      if (hwCode === 'KeyD' || hwCode === 'ArrowRight') {
-        keysRef.current.right = false;
-        return;
-      }
-      if (hwCode === 'ArrowLeft') {
-        keysRef.current.left = false;
-        return;
-      }
+      // 2. Real releases always reach us with their true code; tool-posted keyups are filtered by the tracker
+      const isRealRelease = moveKeys.keyUp(e, resolveGameKeyCode(e));
+      syncMoveKeys();
 
-      // 3. Ignore synthetic EVKey / OpenKey Backspace & virtualKey=0 ('KeyA') bursts for OTHER keys ('ư', 'w', 's', 'd'),
-      // while ALWAYS releasing physical KeyA when the user releases 'a' / 'ă' / 'â' / 'á'!
-      if (hwCode === 'Backspace' || rawKey === 'backspace') {
-        return;
-      }
-      if (hwCode === 'KeyA' && rawKey === 'a' && pendingSyntheticAKeyUp) {
-        pendingSyntheticAKeyUp = false;
-        if (now - lastBackspaceMs < 24) {
-          return;
-        }
-      }
-      const isNonAsciiChar = rawKey.length === 1 && rawKey.charCodeAt(0) > 127;
-      if (hwCode === 'KeyA') {
-        // Ignore ONLY synthetic EVKey virtualKey=0 keyups emitted for NON-'A' keys ('ư', 'ơ', 'đ', 'w', 's', 'd')
-        // right after EVKey's synthetic Backspace! Always release physical KeyA on 'a', 'ă', 'â', 'á'.., 'Dead', 'Process'!
-        if (/^[b-z0-9]$/.test(rawKey)) {
-          return;
-        }
-        if (isNonAsciiChar) {
-          const nfdBase = rawKey.normalize('NFD')[0] || '';
-          if (nfdBase !== 'a') {
-            return;
-          }
-          if (now - lastBackspaceMs < 24) {
-            return;
-          }
-        }
-        keysRef.current.left = false;
-        return;
-      }
-
-      if (
-        (isNonAsciiChar && (!hwCode || hwCode === 'Unidentified')) ||
-        ((e.isComposing || e.keyCode === 229 || e.which === 229) &&
-          (!hwCode || hwCode === 'Unidentified'))
-      ) {
-        if (isNonAsciiChar) {
-          const decoded = decodeTelexKeyFromComposedChar(rawKey);
-          if (decoded === 'KeyW') keysRef.current.forward = false;
-          if (decoded === 'KeyS') keysRef.current.backward = false;
-          if (decoded === 'KeyA') keysRef.current.left = false;
-          if (decoded === 'KeyD') keysRef.current.right = false;
-        }
-        return;
-      }
-
-      // Sync Shift state on genuine physical ASCII keyup without letting synthetic IME events clear Shift
-      if (!isNonAsciiChar && !e.isComposing && e.keyCode !== 229 && !e.shiftKey) {
+      // Tool-posted keyups carry no Shift flag, so only a real release may stop the sprint
+      if (isRealRelease && !e.isComposing && e.keyCode !== 229 && !e.shiftKey) {
         keysRef.current.shift = false;
       }
-
-      // 4. Fallback only when hardware e.code is missing
-      const code = resolveGameKeyCode(e);
-      if (code === 'KeyW' || code === 'ArrowUp') keysRef.current.forward = false;
-      if (code === 'KeyS' || code === 'ArrowDown') keysRef.current.backward = false;
-      if (code === 'KeyA' || code === 'ArrowLeft') keysRef.current.left = false;
-      if (code === 'KeyD' || code === 'ArrowRight') keysRef.current.right = false;
     };
 
     const onWindowBlur = () => {
@@ -1104,6 +1022,7 @@ export function PlayerController({ net: propNet }: PlayerControllerProps) {
     const movementBlocked =
       modalBlocking || st.chatDrawerOpen || !st.hasEnteredWorld || isTypingInInput();
     if (movementBlocked) {
+      moveKeysRef.current?.clear();
       keys.forward = false;
       keys.backward = false;
       keys.left = false;

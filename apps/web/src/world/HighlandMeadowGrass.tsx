@@ -433,7 +433,7 @@ export function HighlandMeadowGrass() {
 
   const terrainTex = useMemo(() => buildGrassTerrainTexture(), []);
 
-  const { sectorInstancedGeo, grassMat } = useMemo(() => {
+  const sectorInstancedGeo = useMemo(() => {
     const baseBlade = createSingleGrassBladeGeometry();
     const geo = new THREE.InstancedBufferGeometry();
     geo.index = baseBlade.index;
@@ -460,9 +460,13 @@ export function HighlandMeadowGrass() {
     // Tight 15.5m x 15.5m sector bounding sphere (radius ~16.5m covers diagonal 10.96m + hill elevation delta)
     geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 16.5);
     baseBlade.dispose();
+    return geo;
+  }, [bladesPerSector]);
 
+  // Tier-independent: recreating this material on a quality change would recompile its shader mid-game
+  const grassMat = useMemo(() => {
     const initAtmo = useGameStore.getState().atmosphere;
-    const mat = new THREE.ShaderMaterial({
+    return new THREE.ShaderMaterial({
       uniforms: {
         uGrassTerrainTex: { value: terrainTex },
         uFocusPos: { value: new THREE.Vector3(-35, 135, 28) },
@@ -478,27 +482,26 @@ export function HighlandMeadowGrass() {
         uFogDensity: { value: 0.00088 },
         uSunIntensity: { value: initAtmo.sunIntensity },
         uPinkPhase: { value: 0 },
-        uLinearHdrOutput: { value: qualityTier === 'mobile' ? 0.0 : 1.0 },
+        uLinearHdrOutput: { value: 1.0 },
       },
       vertexShader: GRASS_VERT,
       fragmentShader: GRASS_FRAG,
       side: THREE.DoubleSide,
       toneMapped: false,
     });
-
-    return { sectorInstancedGeo: geo, grassMat: mat };
-  }, [bladesPerSector, terrainTex]);
+  }, [terrainTex]);
 
   useEffect(() => {
     grassMat.uniforms.uLinearHdrOutput.value = qualityTier === 'mobile' ? 0.0 : 1.0;
   }, [qualityTier, grassMat]);
 
   useEffect(() => {
-    return () => {
-      sectorInstancedGeo.dispose();
-      grassMat.dispose();
-    };
-  }, [sectorInstancedGeo, grassMat]);
+    return () => sectorInstancedGeo.dispose();
+  }, [sectorInstancedGeo]);
+
+  useEffect(() => {
+    return () => grassMat.dispose();
+  }, [grassMat]);
 
   useEffect(() => {
     return () => {
@@ -515,7 +518,7 @@ export function HighlandMeadowGrass() {
     const lt = st.localTransient;
     const u = grassMat.uniforms;
 
-    u.uTime.value = clock.getElapsedTime();
+    u.uTime.value = clock.elapsedTime;
     u.uWindStrength.value = atmo.windStrength;
 
     if (st.hasEnteredWorld && !st.photoModeActive) {

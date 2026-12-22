@@ -643,7 +643,7 @@ function FarLanternSilhouettes({ nearSessionIds }: { nearSessionIds: Set<string>
       return;
     }
 
-    const t = clock.getElapsedTime();
+    const t = clock.elapsedTime;
     let idx = 0;
     const renderedSilhouetteNumericIds = new Set<number>();
 

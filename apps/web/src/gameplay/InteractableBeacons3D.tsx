@@ -58,7 +58,7 @@ export function InteractableBeacons3D(_props: { net?: IMultiplayerController }) 
         inst.visible = false;
       } else {
         inst.visible = true;
-        const t = st.reducedMotion ? 0 : clock.getElapsedTime();
+        const t = st.reducedMotion ? 0 : clock.elapsedTime;
         let idx = 0;
         for (let s = 0; s < SPOT_POSITIONS.length; s++) {
           const [sx, sy, sz] = SPOT_POSITIONS[s];

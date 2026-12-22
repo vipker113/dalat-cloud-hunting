@@ -800,7 +800,7 @@ export function CloudSeaSystem() {
   }, [slabGeometry, mobileSlabMaterial]);
 
   useFrame(({ clock }, dt) => {
-    const t = clock.getElapsedTime();
+    const t = clock.elapsedTime;
     const atmo = useGameStore.getState().atmosphere;
     const lerpRate = Math.min(1, dt * 3.5);
 

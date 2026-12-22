@@ -480,6 +480,7 @@ function makeHdrDepthRenderTarget(width: number, height: number): THREE.WebGLRen
 
 export function CinematicPostProcessing() {
   const { gl, scene, camera, size } = useThree();
+  const viewportDpr = useThree((s) => s.viewport.dpr);
   const qualityTier = useGameStore((s) => s.qualityTier);
 
   const pipelineRef = useRef<{
@@ -599,7 +600,7 @@ export function CinematicPostProcessing() {
     pipe.atmoPass.setSize(pxW, pxH);
     pipe.bloomPass.setSize(Math.max(1, Math.floor(pxW * 0.5)), Math.max(1, Math.floor(pxH * 0.5)));
     pipe.fxaaPass.material.uniforms['resolution'].value.set(1 / pxW, 1 / pxH);
-  }, [gl, size.width, size.height]);
+  }, [gl, size.width, size.height, viewportDpr, qualityTier]);
 
   // Priority = 1 hands final frame presentation to EffectComposer (falls back to gl.render on Mobile)
   useFrame(({ clock }, dt) => {
@@ -631,7 +632,7 @@ export function CinematicPostProcessing() {
       u.uInvProjection.value.copy(camera.projectionMatrixInverse);
     }
 
-    u.uTime.value = clock.getElapsedTime();
+    u.uTime.value = clock.elapsedTime;
     u.uAoStrength.value = qualityTier === 'high' ? 0.92 : 0.65;
 
     // Project East sun direction into screen UV for Volumetric Crepuscular God-Rays

@@ -404,7 +404,7 @@ export function SkyAndLighting() {
   }, [skyGeometry, skyMaterial, iblMaterial, drizzleGeometry, drizzleMaterial]);
 
   useFrame(({ clock, camera }, dt) => {
-    const t = clock.getElapsedTime();
+    const t = clock.elapsedTime;
     const st = useGameStore.getState();
     const atmo = st.atmosphere;
     const lerpRate = Math.min(1, dt * 3.5);

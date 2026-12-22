@@ -1033,7 +1033,7 @@ export function DaLatWorldTerrain() {
     const atmo = useGameStore.getState().atmosphere;
     const lerpRate = Math.min(1, dt * 4.0);
     const gh = atmo.gameHour;
-    shaderUniforms.uTime.value = clock.getElapsedTime();
+    shaderUniforms.uTime.value = clock.elapsedTime;
 
     // Frosty silver-white (#DCE8F2) before 05:15 -> glowing rose-pink (#F28DB2) during 05:15-07:00 sunrise!
     let targetPinkPhase = 0.0;

@@ -59,6 +59,8 @@ async function fetchGlbMaster(url: string): Promise<THREE.Group | null> {
           for (const mat of mats) {
             const std = mat as THREE.MeshStandardMaterial;
             if (!std) continue;
+            // Glass: two-pass transparent rendering re-resolves the shader program twice per mesh every frame
+            if (std.transparent) std.forceSinglePass = true;
             for (const tex of [std.map, std.normalMap, std.roughnessMap, std.aoMap]) {
               if (tex) {
                 tex.anisotropy = 8;
@@ -405,7 +407,7 @@ export function HeroLandmarks() {
 
   // Animate campfire flickering PointLight (#FF8C42), flame dance & ICAO aviation night beacon
   useFrame(({ clock }) => {
-    const t = clock.getElapsedTime();
+    const t = clock.elapsedTime;
     const gh = useGameStore.getState().atmosphere.gameHour;
 
     // Blinking ICAO red beacon (double-pulse aviation rhythm, brighter in pre-dawn & dusk)

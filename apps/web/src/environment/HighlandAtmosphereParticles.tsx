@@ -250,7 +250,7 @@ export function HighlandAtmosphereParticles() {
   }, [moteGeo, moteMat, emberGeo, emberMat, smokeGeo, smokeMat]);
 
   useFrame(({ clock, camera, gl }) => {
-    const t = clock.getElapsedTime();
+    const t = clock.elapsedTime;
     const atmo = useGameStore.getState().atmosphere;
     const dpr = gl.getPixelRatio();
 

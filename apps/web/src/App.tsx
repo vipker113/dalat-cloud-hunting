@@ -6,7 +6,8 @@ import { GameplayRoot, setNetController } from './gameplay';
 import { DiegeticUIRoot } from './ui';
 import { SoundscapeController } from './audio';
 import { multiplayerManager } from './network';
-import { useGameStore } from './store/gameStore';
+import { useGameStore, type QualityTier } from './store/gameStore';
+import { useViewportLayout } from './ui/useViewportLayout';
 import { bindQARendererAndNet, installDalatQABridge } from './qa/qaBridge';
 
 setNetController(multiplayerManager);
@@ -14,6 +15,13 @@ setNetController(multiplayerManager);
 if (import.meta.env.DEV) {
   installDalatQABridge();
 }
+
+/** Sharpness cap + max rendered pixels per tier (large monitors otherwise cost the same on every tier) */
+const RENDER_BUDGET: Record<QualityTier, { maxDpr: number; maxPixels: number }> = {
+  high: { maxDpr: 1.35, maxPixels: Infinity },
+  medium: { maxDpr: 1.15, maxPixels: 1_600_000 },
+  mobile: { maxDpr: 1.0, maxPixels: 1_300_000 },
+};
 
 function SceneReadyTracker() {
   const framesRef = useRef(0);
@@ -45,14 +53,20 @@ export function App() {
     };
   }, []);
 
-  const maxDpr = qualityTier === 'mobile' ? 1.0 : qualityTier === 'medium' ? 1.15 : 1.35;
+  const { width, height } = useViewportLayout();
+  const { maxDpr, maxPixels } = RENDER_BUDGET[qualityTier];
+  const dpr = Math.min(
+    Math.max(1, window.devicePixelRatio || 1),
+    maxDpr,
+    Math.sqrt(maxPixels / Math.max(1, width * height))
+  );
 
   return (
     <div style={{ width: '100vw', height: '100vh', position: 'relative', overflow: 'hidden' }}>
       <Canvas
         shadows
         style={{ touchAction: 'none' }}
-        dpr={[1, maxDpr]}
+        dpr={dpr}
         camera={{ fov: 52, near: 0.25, far: 2600, position: [-45, 138, 42] }}
         gl={{
           antialias: qualityTier !== 'mobile',

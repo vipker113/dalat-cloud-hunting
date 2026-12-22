@@ -151,6 +151,8 @@ export function getLensMaterial(hex: string, opacity = 0.62): THREE.MeshStandard
     transparent: true,
     opacity,
     side: THREE.DoubleSide,
+    // Two-pass transparent rendering re-resolves the shader program twice per mesh every frame
+    forceSinglePass: true,
   });
   LENS_MAT_CACHE.set(key, mat);
   return mat;

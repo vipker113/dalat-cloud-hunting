@@ -1799,7 +1799,7 @@ export function HighlandFoliageAndProps() {
   }, [assets, materials]);
 
   useFrame(({ clock }, dt) => {
-    const t = clock.getElapsedTime();
+    const t = clock.elapsedTime;
     const atmo = useGameStore.getState().atmosphere;
     const lerpRate = Math.min(1, dt * 4.0);
 
