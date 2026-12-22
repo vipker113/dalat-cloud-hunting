@@ -1,7 +1,7 @@
 /**
  * Packs the textured scenery models for the web: the cafe and the bridge share one file so their identical timber
  * textures download once, and every texture is re-encoded as WebP. Requires `cwebp` (brew install webp).
- *   bun tools/asset-pipeline/packWebModels.ts
+ *   bun tools/asset-pipeline/packWebModels.ts [output file names, default: all]
  *
  * Sources live in assets_src/web_glb. When tools/*.py re-export one of them, copy the new file there and run this again.
  */
@@ -24,7 +24,11 @@ const PACKS: Record<string, string[]> = {
   'ph_botanicals.glb': ['ph_botanicals.glb'],
   'ph_wooden_bench.glb': ['ph_wooden_bench.glb'],
   'campfire_stage.glb': ['campfire_stage.glb'],
+  'dalat_pines.glb': ['dalat_pines.glb'],
 };
+
+/** Models whose positions may be rounded to a fraction of a millimeter */
+const COMPACT_POSITIONS = new Set(['dalat_pines.glb']);
 
 await Promise.all([MeshoptDecoder.ready, MeshoptEncoder.ready]);
 const io = new NodeIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({
@@ -56,7 +60,9 @@ function compressTextures(doc: Document): void {
   doc.createExtension(EXTTextureWebP).setRequired(true);
 }
 
+const requested = process.argv.slice(2);
 for (const [outFile, sources] of Object.entries(PACKS)) {
+  if (requested.length > 0 && !requested.includes(outFile)) continue;
   const doc = await io.read(join(SRC_DIR, sources[0]));
   for (const source of sources.slice(1)) mergeDocuments(doc, await io.read(join(SRC_DIR, source)));
 
@@ -70,7 +76,7 @@ for (const [outFile, sources] of Object.entries(PACKS)) {
   // Positions stay unquantized: HeroLandmarks.tsx reads them in meters to extend the bridge posts to the ground
   await doc.transform(
     reorder({ encoder: MeshoptEncoder }),
-    quantize({ pattern: /^(NORMAL|TANGENT)$/, quantizeNormal: 10 })
+    quantize({ pattern: COMPACT_POSITIONS.has(outFile) ? /.*/ : /^(NORMAL|TANGENT)$/, quantizeNormal: 10 })
   );
   doc.createExtension(KHRMeshQuantization).setRequired(true);
   doc.createExtension(EXTMeshoptCompression).setRequired(true).setEncoderOptions({

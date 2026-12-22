@@ -16,6 +16,8 @@ import { finishLoadStep } from '../loading/loadProgress';
 import { lighting } from '../environment/lighting';
 import { getNoiseTexture } from '../environment/noiseTexture';
 import { useGameStore } from '../store/gameStore';
+import { extractWorldBakedMesh, dequantizeGeometryToFloat32 } from './glbGeometry';
+import { PineForest, readPineModels, type PineModels } from './PineForest';
 import {
   getDeterministicPinesAndLanterns,
   isInsideStiltedDeckFootprint,
@@ -115,10 +117,7 @@ function colorizeGeometry(
 }
 
 interface RealFoliageGlbBundle {
-  pineATrunkGeo: THREE.BufferGeometry;
-  pineACanopyGeo: THREE.BufferGeometry;
-  pineBTrunkGeo: THREE.BufferGeometry;
-  pineBCanopyGeo: THREE.BufferGeometry;
+  pines: PineModels;
   phBenchGeo: THREE.BufferGeometry;
   phBenchMat: THREE.Material;
   phFernGeo: THREE.BufferGeometry;
@@ -130,49 +129,6 @@ interface RealFoliageGlbBundle {
 
 let realFoliageBundlePromise: Promise<RealFoliageGlbBundle | null> | null = null;
 
-function dequantizeGeometryToFloat32(src: THREE.BufferGeometry): THREE.BufferGeometry {
-  const dst = new THREE.BufferGeometry();
-  if (src.index) {
-    dst.setIndex(src.index.clone());
-  }
-  for (const name of ['position', 'normal', 'uv', 'color']) {
-    const attr = src.getAttribute(name);
-    if (!attr) continue;
-    const itemSize = attr.itemSize;
-    const arr = new Float32Array(attr.count * itemSize);
-    for (let i = 0; i < attr.count; i++) {
-      arr[i * itemSize] = attr.getX(i);
-      if (itemSize >= 2) arr[i * itemSize + 1] = attr.getY(i);
-      if (itemSize >= 3) arr[i * itemSize + 2] = attr.getZ(i);
-      if (itemSize >= 4) arr[i * itemSize + 3] = attr.getW(i);
-    }
-    dst.setAttribute(name, new THREE.BufferAttribute(arr, itemSize));
-  }
-  return dst;
-}
-
-function extractWorldBakedMesh(
-  root: THREE.Group,
-  nodePrefix: string
-): { geo: THREE.BufferGeometry; mat: THREE.Material } | null {
-  root.updateMatrixWorld(true);
-  let found: THREE.Mesh | null = null;
-  root.traverse((obj) => {
-    if (!found && (obj as THREE.Mesh).isMesh && obj.name.startsWith(nodePrefix)) {
-      found = obj as THREE.Mesh;
-    }
-  });
-  if (!found) return null;
-  const mesh = found as THREE.Mesh;
-  const geo = dequantizeGeometryToFloat32(mesh.geometry);
-  geo.applyMatrix4(mesh.matrixWorld);
-  if (!geo.getAttribute('normal')) {
-    geo.computeVertexNormals();
-  }
-  const mat = Array.isArray(mesh.material) ? mesh.material[0].clone() : mesh.material.clone();
-  return { geo, mat };
-}
-
 function loadRealFoliageGlbBundle(): Promise<RealFoliageGlbBundle | null> {
   if (realFoliageBundlePromise) return realFoliageBundlePromise;
 
@@ -182,17 +138,13 @@ function loadRealFoliageGlbBundle(): Promise<RealFoliageGlbBundle | null> {
       const loader = new GLTFLoader();
       loader.setMeshoptDecoder(MeshoptDecoder);
 
-      const [pinesGltf, benchGltf, botGltf, rocksGltf] = await Promise.all([
-        loader.loadAsync('/assets/models/highland_pines.glb'),
+      const [pines, benchGltf, botGltf, rocksGltf] = await Promise.all([
+        loader.loadAsync('/assets/models/dalat_pines.glb').then((gltf) => readPineModels(gltf.scene)),
         loader.loadAsync('/assets/models/ph_wooden_bench.glb?v=webp1'),
         loader.loadAsync('/assets/models/ph_botanicals.glb?v=webp1'),
         loader.loadAsync('/assets/models/highland_rocks_and_clouds.glb'),
       ]);
 
-      const pAT = extractWorldBakedMesh(pinesGltf.scene, 'PineA_Trunk');
-      const pAC = extractWorldBakedMesh(pinesGltf.scene, 'PineA_Canopy');
-      const pBT = extractWorldBakedMesh(pinesGltf.scene, 'PineB_Trunk');
-      const pBC = extractWorldBakedMesh(pinesGltf.scene, 'PineB_Canopy');
       const bench = extractWorldBakedMesh(benchGltf.scene, 'PH_WoodenBench');
       const fern = extractWorldBakedMesh(botGltf.scene, 'PH_Fern');
       const shrub = extractWorldBakedMesh(botGltf.scene, 'PH_Shrub');
@@ -220,7 +172,7 @@ function loadRealFoliageGlbBundle(): Promise<RealFoliageGlbBundle | null> {
       const mossRockGeo = rockParts.length > 0 ? mergeGeometries(rockParts, false) : new THREE.DodecahedronGeometry(0.6, 0);
       for (const rp of rockParts) rp.dispose();
 
-      if (!pAT || !pAC || !pBT || !pBC || !bench || !fern || !shrub) {
+      if (!pines || !bench || !fern || !shrub) {
         return null;
       }
 
@@ -240,20 +192,8 @@ function loadRealFoliageGlbBundle(): Promise<RealFoliageGlbBundle | null> {
         bench.mat.needsUpdate = true;
       }
 
-      const pineATrunkGeo = colorizeGeometry(pAT.geo, '#744835', '#3D251C', true);
-      const pineACanopyGeo = colorizeGeometry(pAC.geo, '#4E8252', '#1D3A28', true);
-      const pineBTrunkGeo = colorizeGeometry(pBT.geo, '#6C4331', '#382219', true);
-      const pineBCanopyGeo = colorizeGeometry(pBC.geo, '#44764B', '#193424', true);
-      pAT.geo.dispose();
-      pAC.geo.dispose();
-      pBT.geo.dispose();
-      pBC.geo.dispose();
-
       return {
-        pineATrunkGeo,
-        pineACanopyGeo,
-        pineBTrunkGeo,
-        pineBCanopyGeo,
+        pines,
         phBenchGeo: bench.geo,
         phBenchMat: bench.mat,
         phFernGeo: fern.geo,
@@ -272,23 +212,6 @@ function loadRealFoliageGlbBundle(): Promise<RealFoliageGlbBundle | null> {
 }
 
 void loadRealFoliageGlbBundle().then(() => finishLoadStep('foliage'));
-
-function buildPinusKesiyaFallbackGeometries(): {
-  trunkGeo: THREE.BufferGeometry;
-  canopyGeo: THREE.BufferGeometry;
-} {
-  const lowerTrunk = new THREE.CylinderGeometry(0.16, 0.28, 5.6, 5, 2);
-  lowerTrunk.translate(0, 2.8, 0);
-  const trunkGeo = colorizeGeometry(lowerTrunk, '#6E4534', '#3E271E');
-  lowerTrunk.dispose();
-
-  const ico = new THREE.ConeGeometry(2.1, 7.2, 7);
-  ico.translate(0, 7.2, 0);
-  const canopyGeo = colorizeGeometry(ico, '#47784F', '#1E382A');
-  ico.dispose();
-
-  return { trunkGeo, canopyGeo };
-}
 
 function buildTeaHedgeGeometry(): THREE.BufferGeometry {
   const box = new THREE.BoxGeometry(2.68, 0.96, 1.32, 6, 3, 4);
@@ -910,23 +833,7 @@ export function HighlandFoliageAndProps() {
   const assets = useMemo(() => {
     const dummy = new THREE.Object3D();
 
-    // 1. Highland Pine Forest split into Species A & Species B (synced 1:1 with BVH trunk colliders!)
-    const { trunkGeo: fallbackTrunkGeo, canopyGeo: fallbackCanopyGeo } = buildPinusKesiyaFallbackGeometries();
-    const { pines: deterministicPines, lanterns: deterministicLanterns } =
-      getDeterministicPinesAndLanterns();
-    const pineAMatrices: THREE.Matrix4[] = [];
-    const pineBMatrices: THREE.Matrix4[] = [];
-    for (const p of deterministicPines) {
-      dummy.position.set(p.x, p.y, p.z);
-      dummy.rotation.set(p.tiltX, p.yaw, p.tiltZ);
-      dummy.scale.set(p.scaleXZ, p.scaleY, p.scaleXZ);
-      dummy.updateMatrix();
-      if (p.species === 'A') {
-        pineAMatrices.push(dummy.matrix.clone());
-      } else {
-        pineBMatrices.push(dummy.matrix.clone());
-      }
-    }
+    const { lanterns: deterministicLanterns } = getDeterministicPinesAndLanterns();
 
     // 1b. Poly Haven Botanical Ferns, Shrubs & Quaternius Mossy Rocks along pine forest edges & trails!
     const fernMatrices: THREE.Matrix4[] = [];
@@ -1200,11 +1107,7 @@ export function HighlandFoliageAndProps() {
     const gacCheGeo = buildGacChePavilionGeometry();
 
     return {
-      fallbackTrunkGeo,
-      fallbackCanopyGeo,
       fallbackMossRockGeo,
-      pineASectors: bucketMatricesBySector(pineAMatrices),
-      pineBSectors: bucketMatricesBySector(pineBMatrices),
       fernSectors: bucketMatricesBySector(fernMatrices),
       shrubSectors: bucketMatricesBySector(shrubMatrices),
       mossRockSectors: bucketMatricesBySector(mossRockMatrices),
@@ -1233,205 +1136,6 @@ export function HighlandFoliageAndProps() {
   }, []);
 
   const materials = useMemo(() => {
-    const injectPineWind = (mat: THREE.Material, swayAmp: number, cacheKey: string) => {
-      mat.onBeforeCompile = (shader) => {
-        shader.uniforms.uTime = foliageUniforms.uTime;
-        shader.uniforms.uWindStrength = foliageUniforms.uWindStrength;
-        shader.vertexShader = shader.vertexShader
-          .replace(
-            '#include <common>',
-            /* glsl */ `
-            #include <common>
-            uniform float uTime;
-            uniform float uWindStrength;
-            `
-          )
-          .replace(
-            '#include <begin_vertex>',
-            /* glsl */ `
-            #include <begin_vertex>
-            #ifdef USE_INSTANCING
-              vec3 instOrigin = instanceMatrix[3].xyz;
-            #else
-              vec3 instOrigin = vec3(0.0);
-            #endif
-            float hFactor = clamp(transformed.y / 11.2, 0.0, 1.25);
-            float bendWeight = hFactor * hFactor;
-            float gustPhase = uTime * (1.25 + uWindStrength * 0.85) + instOrigin.x * 0.07 + instOrigin.z * 0.05;
-            float swayX = sin(gustPhase) * ${swayAmp.toFixed(3)} * uWindStrength * bendWeight;
-            float swayZ = cos(gustPhase * 0.83 + 1.1) * ${(swayAmp * 0.65).toFixed(3)} * uWindStrength * bendWeight;
-            transformed.x += swayX;
-            transformed.z += swayZ;
-            `
-          );
-      };
-      mat.customProgramCacheKey = () => cacheKey;
-    };
-
-    const pineTrunkMat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.92,
-      metalness: 0.02,
-    });
-    pineTrunkMat.onBeforeCompile = (shader) => {
-      shader.uniforms.uTime = foliageUniforms.uTime;
-      shader.uniforms.uWindStrength = foliageUniforms.uWindStrength;
-      shader.vertexShader = shader.vertexShader
-        .replace(
-          '#include <common>',
-          /* glsl */ `
-          #include <common>
-          uniform float uTime;
-          uniform float uWindStrength;
-          varying vec3 vBarkLocal;
-          `
-        )
-        .replace(
-          '#include <begin_vertex>',
-          /* glsl */ `
-          #include <begin_vertex>
-          vBarkLocal = position;
-          #ifdef USE_INSTANCING
-            vec3 instOrigin = instanceMatrix[3].xyz;
-          #else
-            vec3 instOrigin = vec3(0.0);
-          #endif
-          float hFactor = clamp(transformed.y / 11.2, 0.0, 1.25);
-          float bendWeight = hFactor * hFactor;
-          float gustPhase = uTime * (1.25 + uWindStrength * 0.85) + instOrigin.x * 0.07 + instOrigin.z * 0.05;
-          transformed.x += sin(gustPhase) * 0.220 * uWindStrength * bendWeight;
-          transformed.z += cos(gustPhase * 0.83 + 1.1) * 0.143 * uWindStrength * bendWeight;
-          `
-        );
-      shader.fragmentShader = shader.fragmentShader
-        .replace(
-          '#include <common>',
-          /* glsl */ `
-          #include <common>
-          varying vec3 vBarkLocal;
-          float barkHash(vec2 p) {
-            vec2 i = floor(p);
-            vec2 f = fract(p);
-            f = f * f * (3.0 - 2.0 * f);
-            float a = fract(sin(dot(i, vec2(127.1, 311.7))) * 43758.5453);
-            float b = fract(sin(dot(i + vec2(1.0, 0.0), vec2(127.1, 311.7))) * 43758.5453);
-            float c = fract(sin(dot(i + vec2(0.0, 1.0), vec2(127.1, 311.7))) * 43758.5453);
-            float d = fract(sin(dot(i + vec2(1.0, 1.0), vec2(127.1, 311.7))) * 43758.5453);
-            return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-          }
-          `
-        )
-        .replace(
-          '#include <color_fragment>',
-          /* glsl */ `
-          #include <color_fragment>
-          // Pinus kesiya scaly vertical bark fissures + mossy root base
-          float ang = atan(vBarkLocal.z, vBarkLocal.x);
-          float fissure = barkHash(vec2(ang * 4.5, vBarkLocal.y * 2.8)) * 0.65
-                        + barkHash(vec2(ang * 11.0, vBarkLocal.y * 7.5)) * 0.35;
-          float plate = smoothstep(0.32, 0.74, fissure);
-          diffuseColor.rgb *= mix(0.62, 1.18, plate);
-          float baseMoss = 1.0 - smoothstep(0.15, 1.45, vBarkLocal.y);
-          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.14, 0.24, 0.13), baseMoss * 0.42 * fissure);
-          `
-        );
-    };
-    pineTrunkMat.customProgramCacheKey = () => 'dalat-pine-trunk-bark-v3';
-
-    const pineTrunkDepthMat = new THREE.MeshDepthMaterial({
-      depthPacking: THREE.RGBADepthPacking,
-    });
-    injectPineWind(pineTrunkDepthMat, 0.22, 'dalat-pine-trunk-depth-wind-v2');
-
-    const pineCanopyMat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.78,
-      metalness: 0.02,
-    });
-    pineCanopyMat.onBeforeCompile = (shader) => {
-      shader.uniforms.uTime = foliageUniforms.uTime;
-      shader.uniforms.uWindStrength = foliageUniforms.uWindStrength;
-      shader.uniforms.uSunDir = foliageUniforms.uSunDir;
-      shader.uniforms.uSunColor = foliageUniforms.uSunColor;
-      shader.uniforms.uSunIntensity = foliageUniforms.uSunIntensity;
-      shader.vertexShader = shader.vertexShader
-        .replace(
-          '#include <common>',
-          /* glsl */ `
-          #include <common>
-          uniform float uTime;
-          uniform float uWindStrength;
-          varying vec3 vCanopyWorldPos;
-          `
-        )
-        .replace(
-          '#include <begin_vertex>',
-          /* glsl */ `
-          #include <begin_vertex>
-          #ifdef USE_INSTANCING
-            vec3 instOrigin = instanceMatrix[3].xyz;
-            mat4 mWorld = modelMatrix * instanceMatrix;
-          #else
-            vec3 instOrigin = vec3(0.0);
-            mat4 mWorld = modelMatrix;
-          #endif
-          float hFactor = clamp(transformed.y / 11.2, 0.0, 1.25);
-          float bendWeight = hFactor * hFactor;
-          float gustPhase = uTime * (1.25 + uWindStrength * 0.85) + instOrigin.x * 0.07 + instOrigin.z * 0.05;
-          float flutter = sin(uTime * 4.2 + transformed.x * 3.1 + transformed.z * 2.7) * 0.032 * uWindStrength;
-          transformed.x += sin(gustPhase) * 0.440 * uWindStrength * bendWeight + flutter;
-          transformed.z += cos(gustPhase * 0.83 + 1.1) * 0.286 * uWindStrength * bendWeight;
-          vCanopyWorldPos = (mWorld * vec4(transformed, 1.0)).xyz;
-          `
-        );
-      shader.fragmentShader = shader.fragmentShader
-        .replace(
-          '#include <common>',
-          /* glsl */ `
-          #include <common>
-          uniform vec3 uSunDir;
-          uniform vec3 uSunColor;
-          uniform float uSunIntensity;
-          varying vec3 vCanopyWorldPos;
-          float needleGrain(vec3 p) {
-            vec3 i = floor(p);
-            vec3 f = fract(p);
-            f = f * f * (3.0 - 2.0 * f);
-            float n = dot(i, vec3(17.1, 59.4, 113.7));
-            return mix(
-              mix(fract(sin(n) * 43758.5), fract(sin(n + 17.1) * 43758.5), f.x),
-              mix(fract(sin(n + 59.4) * 43758.5), fract(sin(n + 76.5) * 43758.5), f.x),
-              f.z
-            );
-          }
-          `
-        )
-        .replace(
-          '#include <color_fragment>',
-          /* glsl */ `
-          #include <color_fragment>
-          float tuft = needleGrain(vCanopyWorldPos * 2.3) * 0.65 + needleGrain(vCanopyWorldPos * 6.4) * 0.35;
-          diffuseColor.rgb *= (0.82 + 0.34 * tuft);
-          `
-        )
-        .replace(
-          '#include <emissivemap_fragment>',
-          /* glsl */ `
-          #include <emissivemap_fragment>
-          // Golden backlit pine-needle subsurface translucency at sunrise!
-          vec3 viewRay = normalize(cameraPosition - vCanopyWorldPos);
-          float backScatter = pow(clamp(dot(-viewRay, normalize(uSunDir)), 0.0, 1.0), 3.2);
-          totalEmissiveRadiance += diffuseColor.rgb * uSunColor * backScatter * uSunIntensity * 0.48;
-          `
-        );
-    };
-    pineCanopyMat.customProgramCacheKey = () => 'dalat-pine-canopy-sss-v3';
-
-    const pineCanopyDepthMat = new THREE.MeshDepthMaterial({
-      depthPacking: THREE.RGBADepthPacking,
-    });
-    injectPineWind(pineCanopyDepthMat, 0.44, 'dalat-pine-canopy-depth-wind-v2');
-
     const teaMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
       roughness: 0.62,
@@ -1759,10 +1463,6 @@ export function HighlandFoliageAndProps() {
     langbiangMat.customProgramCacheKey = () => 'dalat-langbiang-v2';
 
     return {
-      pineTrunkMat,
-      pineTrunkDepthMat,
-      pineCanopyMat,
-      pineCanopyDepthMat,
       teaMat,
       wildflowerMat,
       pinkTuftMat,
@@ -1794,8 +1494,6 @@ export function HighlandFoliageAndProps() {
 
   useEffect(() => {
     return () => {
-      assets.fallbackTrunkGeo.dispose();
-      assets.fallbackCanopyGeo.dispose();
       assets.fallbackMossRockGeo.dispose();
       assets.teaGeo.dispose();
       assets.daQuyGeo.dispose();
@@ -1810,10 +1508,6 @@ export function HighlandFoliageAndProps() {
       assets.langbiangGeo.dispose();
       assets.gacCheGeo.dispose();
 
-      materials.pineTrunkMat.dispose();
-      materials.pineTrunkDepthMat.dispose();
-      materials.pineCanopyMat.dispose();
-      materials.pineCanopyDepthMat.dispose();
       materials.teaMat.dispose();
       materials.wildflowerMat.dispose();
       materials.pinkTuftMat.dispose();
@@ -1865,52 +1559,12 @@ export function HighlandFoliageAndProps() {
 
   const gacCheY = useMemo(() => sampleGroundHeight(-21, -181), []);
 
-  const pineATrunkGeo = realBundle ? realBundle.pineATrunkGeo : assets.fallbackTrunkGeo;
-  const pineACanopyGeo = realBundle ? realBundle.pineACanopyGeo : assets.fallbackCanopyGeo;
-  const pineBTrunkGeo = realBundle ? realBundle.pineBTrunkGeo : assets.fallbackTrunkGeo;
-  const pineBCanopyGeo = realBundle ? realBundle.pineBCanopyGeo : assets.fallbackCanopyGeo;
   const benchGeo = realBundle ? realBundle.phBenchGeo : assets.fallbackBenchGeo;
   const benchMat = realBundle ? realBundle.phBenchMat : materials.woodPropMat;
 
   return (
     <group name="DaLatHighlandFoliageAndProps">
-      {/* Real CC0 Sculpted Pine Forest (~460 trees, 4x4 frustum-culled sectors + wind-synced shadow depth!) */}
-      <SectoredInstancedGroup
-        name="PineA_Trunks"
-        sectors={assets.pineASectors}
-        geometry={pineATrunkGeo}
-        material={materials.pineTrunkMat}
-        customDepthMaterial={materials.pineTrunkDepthMat}
-        receiveShadow
-      />
-      <SectoredInstancedGroup
-        name="PineA_Canopies"
-        sectors={assets.pineASectors}
-        geometry={pineACanopyGeo}
-        material={materials.pineCanopyMat}
-        customDepthMaterial={materials.pineCanopyDepthMat}
-        castShadow
-        receiveShadow
-        shadowCullRadius={260}
-      />
-      <SectoredInstancedGroup
-        name="PineB_Trunks"
-        sectors={assets.pineBSectors}
-        geometry={pineBTrunkGeo}
-        material={materials.pineTrunkMat}
-        customDepthMaterial={materials.pineTrunkDepthMat}
-        receiveShadow
-      />
-      <SectoredInstancedGroup
-        name="PineB_Canopies"
-        sectors={assets.pineBSectors}
-        geometry={pineBCanopyGeo}
-        material={materials.pineCanopyMat}
-        customDepthMaterial={materials.pineCanopyDepthMat}
-        castShadow
-        receiveShadow
-        shadowCullRadius={260}
-      />
+      {realBundle && <PineForest models={realBundle.pines} />}
 
       {/* Poly Haven CC0 Botanical Ferns, Shrubs & Quaternius Mossy Rocks (5x5 frustum-culled sectors) */}
       {realBundle && (

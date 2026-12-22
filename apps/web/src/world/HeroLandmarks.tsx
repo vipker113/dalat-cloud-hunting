@@ -44,7 +44,6 @@ function getConfiguredGltfLoader(): Promise<GLTFLoader> {
 }
 
 const CAFE_AND_BRIDGE_URL = '/assets/models/hero_cafe_mo_suong_cau_go_bridge.glb';
-const LONELY_PINE_URL = '/assets/models/lonely_pine_hero.glb';
 const CAMPFIRE_URL = '/assets/models/campfire_stage.glb?v=webp1';
 
 async function fetchGlbMaster(url: string): Promise<THREE.Group | null> {
@@ -210,25 +209,6 @@ function WindTurbineFallback() {
   );
 }
 
-function LonelyPineFallback() {
-  return (
-    <group name="LonelyPineFallback">
-      <mesh position={[0, 4.2, 0]} rotation={[0.08, 0, -0.14]} castShadow receiveShadow>
-        <cylinderGeometry args={[0.32, 0.58, 8.8, 9]} />
-        <meshStandardMaterial color="#6B4230" roughness={0.9} />
-      </mesh>
-      <mesh position={[1.1, 8.6, -0.2]} scale={[1.45, 0.68, 1.35]} castShadow receiveShadow>
-        <icosahedronGeometry args={[3.4, 1]} />
-        <meshStandardMaterial color="#3A6644" roughness={0.82} />
-      </mesh>
-      <mesh position={[-0.9, 7.3, 0.5]} scale={[1.25, 0.62, 1.2]} castShadow receiveShadow>
-        <icosahedronGeometry args={[2.5, 1]} />
-        <meshStandardMaterial color="#46754E" roughness={0.82} />
-      </mesh>
-    </group>
-  );
-}
-
 function CampfireStageFallback() {
   return (
     <group name="CampfireStageFallback">
@@ -298,14 +278,12 @@ function SingleWindTurbine({ position, yaw, phase, castShadow, beaconMaterial }:
 export function HeroLandmarks() {
   const cafeScene = useSafeGlbClone(CAFE_AND_BRIDGE_URL, true, 'CafeMoSuong');
   const cauGoScene = useSafeGlbClone(CAFE_AND_BRIDGE_URL, true, 'CauGoSanMay');
-  const lonelyPineScene = useSafeGlbClone(LONELY_PINE_URL);
   const campfireScene = useSafeGlbClone(CAMPFIRE_URL);
 
   const campfireLightRef = useRef<THREE.PointLight>(null);
   const cafeWarmLightRef = useRef<THREE.PointLight>(null);
   const flameCoreRef = useRef<THREE.Mesh>(null);
 
-  const lonelyPineY = useMemo(() => sampleGroundHeight(-95, -155), []);
 
   // Ground any built-in short stilt poles in cau_go_bridge.glb (local y < -1.2) all the way into solid hillside terrain!
   useEffect(() => {
@@ -495,10 +473,6 @@ export function HeroLandmarks() {
         />
       ))}
 
-      {/* 4. Cây Thông Cô Đơn Thiên Phúc Đức at [-95, sampleGroundHeight(-95, -155), -155] */}
-      <group position={[-95, lonelyPineY, -155]} name="Landmark_LonelyPine">
-        {lonelyPineScene ? <primitive object={lonelyPineScene} /> : <LonelyPineFallback />}
-      </group>
 
       {/* 5. Acoustic Campfire Stage at [-53, 135.15, 24] with flickering #FF8C42 PointLight */}
       <group position={[-53, 135.15, 24]} name="Landmark_CampfireStage">
