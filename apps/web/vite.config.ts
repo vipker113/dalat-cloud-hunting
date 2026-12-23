@@ -1,9 +1,10 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { precompress } from './precompressPlugin';
+import { seo } from './seoPlugin';
 
 export default defineConfig({
-  plugins: [react(), precompress()],
+  plugins: [react(), seo(), precompress()],
   optimizeDeps: {
     exclude: ['@dalat/protocol'],
   },
@@ -15,6 +16,7 @@ export default defineConfig({
     target: 'es2022',
     chunkSizeWarningLimit: 900,
     rollupOptions: {
+      input: ['index.html', 'san-may-da-lat.html'],
       output: {
         // The landing screen must not pull in three.js: keep React, the 3D stack and the network client apart
         manualChunks(id) {

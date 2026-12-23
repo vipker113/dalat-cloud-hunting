@@ -316,11 +316,17 @@ export function LandingOverlay({ net: propNet }: { net?: IMultiplayerController 
               lineHeight: 1.14,
               letterSpacing: '-0.01em',
               color: UI_COLORS.cream,
-              margin: '0 0 5px 0',
+              margin: '0 0 3px 0',
             }}
           >
             Chạm Mây Đà Lạt
           </h1>
+          <p style={{ fontSize: '12.5px', lineHeight: 1.5, color: UI_COLORS.cream, opacity: 0.86, margin: '0 0 7px 0' }}>
+            Game săn mây Đà Lạt 3D.{' '}
+            <a href="/san-may-da-lat.html" target="_blank" rel="noopener" style={{ color: UI_COLORS.warmAmber }}>
+              Giới thiệu và cách chơi
+            </a>
+          </p>
 
           {!isLandscapeMobile && (
             <div

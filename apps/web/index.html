@@ -6,12 +6,60 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
-    <title>Chạm Mây Đà Lạt — Multiplayer 3D Cloud Hunting World</title>
-    <link
-      rel="icon"
-      type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%231e2c48'/%3E%3Ccircle cx='38' cy='24' r='10' fill='%23ffb347'/%3E%3Cpath d='M10 44c8-6 18-6 26-1s14 3 18-1v10H10z' fill='%23f6efe4' opacity='.92'/%3E%3C/svg%3E"
+    <title>Săn Mây Đà Lạt - Game 3D online, chơi ngay trên web</title>
+    <meta
+      name="description"
+      content="Chơi game săn mây Đà Lạt 3D miễn phí ngay trên trình duyệt: ngắm bình minh trên cầu gỗ Cầu Đất, uống cà phê trong sương, chạy xe Cub và chụp ảnh cùng bạn bè."
     />
+    <link rel="canonical" href="%SITE_URL%/" />
+    <meta name="theme-color" content="#141e30" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/png" sizes="96x96" href="/favicon-96.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Săn Mây Đà Lạt" />
+    <meta property="og:locale" content="vi_VN" />
+    <meta property="og:url" content="%SITE_URL%/" />
+    <meta property="og:title" content="Săn Mây Đà Lạt - Game 3D online, chơi ngay trên web" />
+    <meta
+      property="og:description"
+      content="Rủ bạn bè ngắm biển mây Cầu Đất, uống cà phê trong sương và chạy xe Cub qua đồi thông. Miễn phí, không cần cài đặt."
+    />
+    <meta property="og:image" content="%SITE_URL%/images/san-may-da-lat-share.jpg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Nhân vật đứng trên cầu gỗ ngắm mặt trời mọc trên biển mây Đà Lạt" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebSite",
+            "@id": "%SITE_URL%/#website",
+            "url": "%SITE_URL%/",
+            "name": "Săn Mây Đà Lạt",
+            "alternateName": ["sanmaydalat", "Chạm Mây Đà Lạt"],
+            "inLanguage": "vi"
+          },
+          {
+            "@type": ["VideoGame", "WebApplication"],
+            "name": "Chạm Mây Đà Lạt",
+            "alternateName": "Săn Mây Đà Lạt",
+            "url": "%SITE_URL%/",
+            "image": "%SITE_URL%/images/san-may-da-lat-share.jpg",
+            "description": "Game 3D nhiều người chơi về săn mây Đà Lạt, chạy ngay trên trình duyệt.",
+            "applicationCategory": "GameApplication",
+            "operatingSystem": "Trình duyệt web",
+            "gamePlatform": "Web browser",
+            "genre": ["Khám phá", "Thư giãn"],
+            "playMode": ["SinglePlayer", "MultiPlayer"],
+            "inLanguage": "vi",
+            "offers": { "@type": "Offer", "price": "0", "priceCurrency": "VND" }
+          }
+        ]
+      }
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <!-- Loaded without blocking the first paint; system fonts show until it arrives -->
@@ -98,10 +146,43 @@
         transition-duration: 0.01ms !important;
         scroll-behavior: auto !important;
       }
+      .first-paint {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        height: 100%;
+        padding: 24px;
+        text-align: center;
+        line-height: 1.6;
+      }
+      .first-paint h1 {
+        font-size: 28px;
+        line-height: 1.2;
+      }
+      .first-paint p {
+        max-width: 44ch;
+        color: #d8cdbd;
+      }
+      .first-paint a {
+        color: #f3c382;
+      }
     </style>
   </head>
   <body>
-    <div id="root"></div>
+    <!-- Shown until the game starts, and to search engines and link previews that do not run scripts -->
+    <div id="root">
+      <main class="first-paint">
+        <h1>Săn Mây Đà Lạt</h1>
+        <p>
+          Game 3D online miễn phí: ngắm biển mây Cầu Đất lúc bình minh, uống cà phê trong sương và chạy xe Cub qua đồi
+          thông cùng bạn bè.
+        </p>
+        <noscript><p>Hãy bật JavaScript để vào game.</p></noscript>
+        <p><a href="/san-may-da-lat.html">Giới thiệu game và cách chơi</a></p>
+      </main>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
