@@ -1,7 +1,7 @@
 import type { Plugin } from 'vite';
 
 /** Public address of the site. Set SITE_URL on the host when the domain changes; every link below follows */
-const SITE_URL = (process.env.SITE_URL || 'https://dalat-cloud-hunting.onrender.com').replace(/\/+$/, '');
+const SITE_URL = (process.env.SITE_URL || 'https://sanmaydalat.onrender.com').replace(/\/+$/, '');
 const PAGES = ['/', '/san-may-da-lat.html'];
 
 /** Fills %SITE_URL% in the HTML pages and writes robots.txt and sitemap.xml */
